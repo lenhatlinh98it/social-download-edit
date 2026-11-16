@@ -39,6 +39,7 @@ class Session:
         self.log, self.should_cancel = log, should_cancel
         self._pw = self.browser = self.page = None
         self._project_url = None
+        self._credit_notice = False
 
     def __enter__(self):
         self._pw = sync_playwright().start()
@@ -461,10 +462,11 @@ class Session:
                 raise LabsError("Google Flow refused the pictures: it reports “unusual activity” on this account "
                                 "(it noticed the pictures are being made automatically). Story video does not try to get "
                                 "around that - make the pictures in Flow yourself, or wait before trying again.")
-            if re.search(r"hết tín dụng|out of credits|used all your credits|hạn mức", body, re.I):
-                raise LabsError("Google Flow says this account has used its free generations for now. Wait until it "
-                                "refreshes (Flow shows when), or use another Google profile, then render again - "
-                                "the finished pictures are kept.")
+            if not self._credit_notice and re.search(r"hết tín dụng|out of credits|used all your credits|hạn mức", body, re.I):
+                # the banner stays up once the paid credits (videos) are used, but Nano Banana pictures cost 0
+                # credits: go on; pictures that really do not come are reported as failed by flow_collect
+                self._credit_notice = True
+                self.log("Flow shows an out-of-credits notice - pictures cost no credits, so going on")
             calm = calm + 1 if not self.page.evaluate(self._PROGRESS_JS) else 0
             if calm >= 2:
                 return
