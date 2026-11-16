@@ -5,7 +5,8 @@ A project is a folder with project.json:
       "title": str,
       "voice": "voice.wav",                 # the whole narration, one file
       "music": "music.wav" | null,          # optional bed, ducked under the voice
-      "options": {"captions": true, "musicVolume": 0.22, "musicStart": 0, "width": 1080, "height": 1920},
+      "options": {"captions": true, "musicVolume": 0.22, "musicStart": 0, "width": 1080, "height": 1920,
+                  "motion": "dynamic" | "simple"},   # camera shots + effects, or one slow zoom per scene
       "scenes": [{
           "text": "Day one. I was glued to my phone.",   # the narration of this scene (to time the cut)
           "image": "images/clean/003.jpg",                # relative to the project folder
@@ -145,8 +146,8 @@ def scene_starts(scenes, words, total):
     return [round(float(s), 3) for s in starts]
 
 
-def caption_groups(words, end, breaks=()):
-    """Groups of 1-4 spoken words, broken at sentence ends, pauses and scene cuts (`breaks`: scene starts -
+def caption_groups(words, end, breaks=(), size=4):
+    """Groups of 1-`size` spoken words, broken at sentence ends, pauses and scene cuts (`breaks`: scene starts -
     Whisper may drop the full stop between two sentences): [(start, end, [(ws, we, word)])]."""
     merged = []
     for w in words:  # Whisper splits "push-up" into "push" + "-up"
@@ -160,7 +161,7 @@ def caption_groups(words, end, breaks=()):
         cur.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
         cut = nxt is not None and any(w[0] < b <= nxt[0] + LEAD for b in breaks)
-        if len(cur) >= 4 or w[2].rstrip().endswith((".", ",", "!", "?")) or nxt is None or nxt[0] - w[1] > 0.35 or cut:
+        if len(cur) >= size or w[2].rstrip().endswith((".", ",", "!", "?")) or nxt is None or nxt[0] - w[1] > 0.35 or cut:
             groups.append(cur)
             cur = []
     out = []
@@ -229,6 +230,190 @@ def progress_bar(img, frac):
     cv2.line(img, (x0 + 14, y0 + 8), (max(x0 + 14, fill - 14), y0 + 8), (170, 240, 255), 4, cv2.LINE_AA)
 
 
+# ---------- dynamic motion: camera shots, punches on key words, light effects, sound effects ----------
+SHOT_SIZE = {"wide": 1.0, "medium": 0.62, "close": 0.42}  # share of the picture's width in view
+NO_FACE = (0.5, 0.3, 0.14)
+_KEY_NUMBER = re.compile(r"^\$?\d|^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|"
+                         r"thirty|forty|fifty|hundred|thousand|million|billion|trillion|first|last|never|zero)$", re.I)
+
+
+def key_words(words):
+    """Start times of the words worth a punch and a gold caption: numbers and names (a capital letter that does
+    not start a sentence)."""
+    keys = set()
+    for k, (ws, we, w) in enumerate(words):
+        bare = w.strip(" .,!?;:'\"")
+        sentence_start = k == 0 or words[k - 1][2].rstrip().endswith((".", "!", "?"))
+        if _KEY_NUMBER.match(bare) or (len(bare) > 2 and bare[0].isupper() and not sentence_start):
+            keys.add(ws)
+    return keys
+
+
+def face_spot(img, yunet):
+    """(cx, cy, height) of the biggest face in 0..1 - cartoon faces are not always found: then the upper middle."""
+    if not yunet:
+        return NO_FACE
+    h, w = img.shape[:2]
+    small = cv2.resize(img, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    try:
+        det = cv2.FaceDetectorYN.create(yunet, "", (small.shape[1], small.shape[0]), 0.6)
+        _, faces = det.detect(small)
+    except cv2.error:
+        return NO_FACE
+    if faces is None or not len(faces):
+        return NO_FACE
+    x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])[:4]
+    return (x + fw / 2) / small.shape[1], (y + fh / 2) / small.shape[0], fh / small.shape[0]
+
+
+def _near(t, times, before, after):
+    """0..1: how close t is to the nearest event (1 on it), counting `before` ahead of it and `after` behind."""
+    best = 0.0
+    for e in times:
+        if e - before <= t <= e + after:
+            best = max(best, 1 - (t - e) / after if t >= e else 1 - (e - t) / before)
+    return best
+
+
+def _smooth(u):
+    u = min(max(u, 0.0), 1.0)
+    return u * u * (3 - 2 * u)
+
+
+class Dynamic:
+    """Each scene is cut into 2-3 shots of its picture (wide / medium / close on the face, every ~1.4-2.4 s), each
+    with its own push or drift; a zoom punch and a shake on key words, a whip pan with a flash into a scene marked
+    "whip", a drifting warm light leak, floating dust, film grain and a vignette."""
+
+    def __init__(self, scenes, imgs, spots, starts, total, words, W, H, seed=7):
+        import random
+        self.scenes, self.imgs, self.spots, self.W, self.H = scenes, imgs, spots, W, H
+        rng = random.Random(seed)
+        ends = starts[1:] + [total]
+        self.shots = []  # (start, end, scene, size, motion)
+        for i, (a, b) in enumerate(zip(starts, ends)):
+            d = b - a
+            n = max(1, min(3, int(round(d / 1.9))))
+            seq = (["wide", "close", "medium"] if i % 2 == 0 else ["medium", "close", "wide"])[:n]
+            if d < 1.2:
+                seq = ["close" if i % 2 else "medium"]
+            cut = [a + d * k / len(seq) for k in range(len(seq))] + [b]
+            for k, size in enumerate(seq):
+                self.shots.append((cut[k], cut[k + 1], i, size, rng.choice(["in", "out", "left", "right", "up"])))
+        self.cuts = [s[0] for s in self.shots[1:]]
+        self.whips = [starts[i] for i in range(1, len(scenes)) if scenes[i].get("transition") == "whip"]
+        self.pops = [starts[i] for i in range(len(scenes)) if scenes[i].get("pop")]
+        punches = []
+        for t in sorted(key_words(words) | set(self.pops)):  # at most one punch every 0.9 s
+            if not punches or t - punches[-1] > 0.9:
+                punches.append(t)
+        self.punches = punches
+        self.rng = rng
+        # overlays, made once
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        v = 1 - 0.38 * np.clip(((xx - W / 2) / (W * 0.62)) ** 2 + ((yy - H / 2) / (H * 0.58)) ** 2, 0, 1) ** 1.4
+        self.vign = cv2.merge([v] * 3)
+        noise = np.random.default_rng(seed)
+        self.grain = [cv2.resize(np.clip(noise.normal(0, 7, (H // 2, W // 2)), -20, 20).astype(np.float32),
+                                 (W, H))[..., None] for _ in range(6)]
+        self.dust = [(rng.random() * W, rng.random() * H, rng.uniform(1.5, 4.5) * W / 1080, rng.uniform(8, 30),
+                      rng.uniform(0, 6.28)) for _ in range(46)]
+        self.ly, self.lx = np.mgrid[0:H // 4, 0:W // 4].astype(np.float32) * 4
+
+    def view(self, i, size, motion, u, zoom=1.0, dx=0.0, dy=0.0):
+        """A W x H window of scene i's picture framed `size` around the face, moving over the shot (u = 0..1)."""
+        img, (fx, fy, _) = self.imgs[i], self.spots[i]
+        h, w = img.shape[:2]
+        frac = SHOT_SIZE[size] / {"in": 1 + 0.07 * u, "out": 1.07 - 0.07 * u}.get(motion, 1.04) / zoom
+        cw, ch = w * frac, w * frac * self.H / self.W
+        if ch > h:
+            ch, cw = h, h * self.W / self.H
+        if size == "wide":
+            cx, cy = w / 2, h / 2
+        else:
+            cx, cy = w * (0.5 + (fx - 0.5) * (1 - frac)), h * (fy + (0.06 if size == "close" else 0.12))
+        pan = 0.05 * w * frac
+        cx += {"left": pan * (0.5 - u), "right": pan * (u - 0.5)}.get(motion, 0) + dx * cw
+        cy += {"up": pan * (0.5 - u)}.get(motion, 0) + dy * ch
+        x0, y0 = min(max(cx - cw / 2, 0), w - cw), min(max(cy - ch / 2, 0), h - ch)
+        sx, sy = self.W / cw, self.H / ch
+        m = np.float32([[sx, 0, -x0 * sx], [0, sy, -y0 * sy]])
+        return cv2.warpAffine(img, m, (self.W, self.H), flags=cv2.INTER_AREA if sx < 1 else cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_REFLECT)
+
+    def _shot_at(self, t):
+        return self.shots[max(k for k, s in enumerate(self.shots) if s[0] <= t + 1e-9)]
+
+    def _leak(self, t, strength):
+        """A warm light leak drifting across the frame (worked out small, then enlarged)."""
+        cx, cy = self.W * (0.5 + 0.6 * math.sin(t * 0.35)), self.H * (0.25 + 0.3 * math.cos(t * 0.21))
+        g = np.exp(-(((self.lx - cx) / (self.W * 0.7)) ** 2 + ((self.ly - cy) / (self.H * 0.45)) ** 2) * 1.6) * strength
+        g = cv2.resize(g, (self.W, self.H))
+        return np.dstack([g * 90, g * 170, g * 255])  # BGR orange
+
+    def frame(self, t, n):
+        a, b, i, size, motion = self._shot_at(t)
+        u = (t - a) / max(b - a, 1e-3)
+        hit = _near(t, self.punches, 0.0, 0.32)
+        shake = _near(t, self.punches, 0.0, 0.22)
+        zoom = (1 + 0.085 * hit ** 2) * (1 + 0.035 * _near(t, self.cuts, 0.0, 0.16))  # a small punch-in on every cut
+        dx, dy = (self.rng.random() - 0.5) * 0.018 * shake, (self.rng.random() - 0.5) * 0.018 * shake
+        out = self.view(i, size, motion, u, zoom, dx, dy)
+        w = next((x for x in self.whips if x - WHIP <= t < x + WHIP), None)
+        if w is not None:  # whip pan into a time jump
+            pa, pb = self._shot_at(w - 1e-3), self._shot_at(w + 1e-3)
+            out = whip(self.view(pa[2], pa[3], pa[4], 1.0), self.view(pb[2], pb[3], pb[4], 0.0),
+                       _smooth((t - (w - WHIP)) / (2 * WHIP)))
+        f = out.astype(np.float32)
+        f = 255 - (255 - f) * (1 - self._leak(t, 0.10 + 0.35 * _near(t, self.whips, 0.3, 0.9)) / 255)  # screen blend
+        flash = (_near(t, self.whips, 0.06, 0.18) * 0.55 + _near(t, self.pops, 0.0, 0.14) * 0.5
+                 + _near(t, self.punches, 0.0, 0.10) * 0.12)
+        if flash:
+            f += (255 - f) * min(flash, 0.7)
+        out = np.clip(f * self.vign + self.grain[n % len(self.grain)], 0, 255).astype(np.uint8)
+        for x0, y0, r, sp, ph in self.dust:  # slow floating specks
+            cv2.circle(out, (int((x0 + 12 * math.sin(t * 0.7 + ph)) % self.W), int((y0 - sp * t) % self.H)),
+                       max(1, int(r)), (210, 235, 255), -1, cv2.LINE_AA)
+        return out, i
+
+    def sound(self, path, total, sr=48000):
+        """Soft whooshes on the whip pans (and on some cuts) and low hits on the punches, as a WAV."""
+        import wave
+        n = int(total * sr) + sr
+        out = np.zeros(n, np.float32)
+        noise = np.random.default_rng(3)
+
+        def whoosh(t, dur, gain):
+            m = int(dur * sr)
+            src = noise.normal(0, 1, m).astype(np.float32)
+            band, lp, prev = np.zeros(m, np.float32), 0.0, 0.0
+            for j in range(m):  # a band that sweeps up then down
+                lp += (0.02 + 0.25 * math.sin(math.pi * j / m)) * (src[j] - lp)
+                band[j] = lp - prev * 0.6
+                prev = lp
+            s = int((t - dur * 0.6) * sr)
+            if 0 <= s and s + m <= n:
+                out[s:s + m] += band * np.sin(np.pi * np.linspace(0, 1, m)) ** 2 * gain / (np.abs(band).max() + 1e-6)
+
+        def thump(t, gain):
+            m = int(0.35 * sr)
+            tt = np.arange(m) / sr
+            s = int(t * sr)
+            k = max(0, min(m, n - s))
+            out[s:s + k] += (np.sin(2 * np.pi * (70 - 30 * tt) * tt) * np.exp(-tt * 11) * gain).astype(np.float32)[:k]
+        for t in self.whips:
+            whoosh(t, 0.45, 0.12)
+        for t in self.cuts[::3]:
+            whoosh(t, 0.25, 0.04)
+        for t in self.punches:
+            thump(t, 0.12)
+        with wave.open(path, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(sr)
+            f.writeframes((np.clip(out, -1, 1) * 32767).astype(np.int16).tobytes())
+
+
 # ---------- text (ASS, burned by ffmpeg) ----------
 POP = r"{\fscx135\fscy135\t(0,160,\fscx100\fscy100)}"
 GOLD = r"{\c&H0028C8FF&}"
@@ -243,7 +428,9 @@ def _esc(text):
     return text.replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
-def write_ass(path, scenes, starts, total, groups, W, H, captions=True):
+def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=None):
+    """`keys`: start times of key words - then the captions are 1-2 big words in the middle, key words in gold
+    (the dynamic look); without it, groups at the bottom with each word lighting up as it is spoken."""
     ev = []
     for i, s in enumerate(scenes):
         a, b = starts[i], starts[i + 1] if i + 1 < len(scenes) else total
@@ -262,13 +449,19 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True):
         if s.get("pop"):
             ev.append(f"Dialogue: 3,{_t(a)},{_t(min(b, a + 1.1))},Pop,,0,0,0,,"
                       r"{\fscx40\fscy40\t(0,180,\fscx115\fscy115)\t(180,320,\fscx100\fscy100)\fad(0,250)}" + _esc(s["pop"]))
-    if captions:
+    if captions and keys is not None:
+        for g_start, g_end, g in groups:
+            text = " ".join((GOLD + _esc(w.strip().upper()) + WHITE) if ws in keys else _esc(w.strip().upper())
+                            for ws, _, w in g)  # upper-case the words only: "\c" (colour) must stay lower-case
+            ev.append(f"Dialogue: 4,{_t(g_start)},{_t(g_end)},Mid,,0,0,0,,"
+                      r"{\fscx70\fscy70\t(0,90,\fscx112\fscy112)\t(90,170,\fscx100\fscy100)}" + text)
+    elif captions:
         for g_start, g_end, g in groups:
             for wi, (ws, _, _) in enumerate(g):
                 we = g[wi + 1][0] if wi + 1 < len(g) else g_end
-                text = " ".join((GOLD + _esc(w.strip()) + WHITE) if k == wi else _esc(w.strip())
+                text = " ".join((GOLD + _esc(w.strip().upper()) + WHITE) if k == wi else _esc(w.strip().upper())
                                 for k, (_, _, w) in enumerate(g))
-                ev.append(f"Dialogue: 1,{_t(ws)},{_t(we)},Cap,,0,0,0,,{POP if wi == 0 else ''}{text.upper()}")
+                ev.append(f"Dialogue: 1,{_t(ws)},{_t(we)},Cap,,0,0,0,,{POP if wi == 0 else ''}{text}")
     k = W / 1080
     style = ("Style: {name},{font},{size},&H00{color},&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,{sp},0,1,"
              "{ol},{sh},{al},{ml},{ml},{mv},1")
@@ -278,6 +471,7 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True):
         style.format(name="Cap", font="Arial Black", size=int(84 * k), color="FFFFFF", sp=0, ol=8, sh=4, al=2, ml=int(70 * k), mv=int(300 * k)),
         style.format(name="Pop", font="Impact", size=int(150 * k), color="28C8FF", sp=3, ol=10, sh=6, al=5, ml=int(60 * k), mv=0),
         style.format(name="Title", font="Impact", size=int(128 * k), color="FFFFFF", sp=2, ol=9, sh=5, al=8, ml=int(60 * k), mv=int(230 * k)),
+        style.format(name="Mid", font="Arial Black", size=int(96 * k), color="FFFFFF", sp=0, ol=9, sh=5, al=5, ml=int(60 * k), mv=0),
     ]
     head = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
             "[V4+ Styles]",
@@ -295,8 +489,10 @@ def audio_length(ffprobe, path):
 
 
 def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None, should_cancel=lambda: False,
-           log=lambda _m: None):
-    """Render the project to `dst`. `words`: the narration's word timestamps [(start, end, word)]."""
+           log=lambda _m: None, yunet=None):
+    """Render the project to `dst`. `words`: the narration's word timestamps [(start, end, word)].
+    options.motion "dynamic" (default): camera shots, punches and light effects (class Dynamic) - `yunet` (the face
+    model's path) frames the close shots on the face; "simple": one slow push / pull per scene."""
     with open(os.path.join(project_dir, "project.json"), encoding="utf-8") as f:
         project = json.load(f)
     opts = project.get("options") or {}
@@ -308,27 +504,43 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
     durs = [b - a for a, b in zip(starts, starts[1:] + [total])]
     log(f"{len(scenes)} scenes over {total:.1f} s")
 
+    dynamic = opts.get("motion", "dynamic") == "dynamic"
     workdir = tempfile.mkdtemp(prefix="grabber-story-")
     try:
-        write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total, caption_groups(words, total, starts[1:]), W, H,
-                  opts.get("captions", True))
         imgs = [read_image(os.path.join(project_dir, s["image"])) for s in scenes]
+        dyn = None
+        if dynamic:
+            spots = [face_spot(img, yunet) for img in imgs]
+            log(f"Dynamic camera: faces found on {sum(1 for s in spots if s != NO_FACE)} of {len(spots)} pictures")
+            dyn = Dynamic(scenes, imgs, spots, starts, total, words, W, H)
+            dyn.sound(os.path.join(workdir, "sfx.wav"), total)
+            write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total,
+                      caption_groups(words, total, starts[1:], size=2), W, H, opts.get("captions", True), key_words(words))
+        else:
+            write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total, caption_groups(words, total, starts[1:]),
+                      W, H, opts.get("captions", True))
         label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
         music = project.get("music")
         cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
                "-r", str(FPS), "-i", "-", "-i", voice]
-        graph = [f"[0:v]ass=text.ass,format={pix}[v]"]
+        graph = [f"[0:v]ass=text.ass,format={pix}[v]", "[1:a]aresample=48000,asplit=2[vo][key]"]
+        mix = ["[vo]"]
+        if dyn:
+            cmd += ["-i", "sfx.wav"]
+            graph.append("[2:a]aresample=48000[fx]")
+            mix.append("[fx]")
         if music:
             cmd += ["-stream_loop", "-1", "-ss", f"{float(opts.get('musicStart') or 0):.2f}",
                     "-i", os.path.join(project_dir, music)]
             vol = float(opts.get("musicVolume", 0.22))
-            graph += [f"[2:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
+            graph += [f"[{3 if dyn else 2}:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
                       f"afade=t=out:st={max(total - 1.2, 0):.3f}:d=1.2[mus]",
-                      "[1:a]aresample=48000,asplit=2[vo][key]",
-                      "[mus][key]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]",
-                      f"[vo][duck]amix=inputs=2:normalize=0,apad,atrim=duration={total:.3f},loudnorm=I=-14:TP=-1.5:LRA=9[a]"]
+                      "[mus][key]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]"]
+            mix.append("[duck]")
         else:
-            graph.append(f"[1:a]aresample=48000,apad,atrim=duration={total:.3f},loudnorm=I=-14:TP=-1.5:LRA=9[a]")
+            graph.append("[key]anullsink")
+        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0,apad,atrim=duration={total:.3f},"
+                     "loudnorm=I=-14:TP=-1.5:LRA=9[a]")
         cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]", *enc_args,
                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", os.path.abspath(dst)]
         proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -341,10 +553,13 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
                 t = f / FPS
                 i = max(k for k, s in enumerate(starts) if s <= t + 1e-9)
                 lt, d = t - starts[i], durs[i]
-                out = scene_frame(i, scenes[i], imgs[i], lt, d, W, H)
-                if i + 1 < len(scenes) and scenes[i + 1].get("transition") == "whip" and lt > d - WHIP:
-                    nxt = scene_frame(i + 1, scenes[i + 1], imgs[i + 1], 0.0, durs[i + 1], W, H)
-                    out = whip(out, nxt, (lt - (d - WHIP)) / WHIP)
+                if dyn:
+                    out, _ = dyn.frame(t, f)
+                else:
+                    out = scene_frame(i, scenes[i], imgs[i], lt, d, W, H)
+                    if i + 1 < len(scenes) and scenes[i + 1].get("transition") == "whip" and lt > d - WHIP:
+                        nxt = scene_frame(i + 1, scenes[i + 1], imgs[i + 1], 0.0, durs[i + 1], W, H)
+                        out = whip(out, nxt, (lt - (d - WHIP)) / WHIP)
                 hud = scenes[i].get("hud") or {}
                 if hud.get("bar") is not None:
                     before = ((scenes[i - 1].get("hud") or {}).get("bar") if i else None)
@@ -431,22 +646,41 @@ def _clean_scenes(raw, script):
     return scenes
 
 
-def plan_scenes(script, character, gemini_key, ollama_model, counter=True, log=lambda _m: None):
-    """(scenes, engine). Gemini first; the local Ollama model when Gemini fails; plain sentences as a last resort."""
+def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=lambda _m: None):
+    """(scenes, engine). Gemini first - every model on each key, then the next key; the local Ollama model only
+    when every key failed; plain sentences as a last resort."""
+    import urllib.error
+
     import hashtags
     import smartcut
     prompt = PLAN_PROMPT.format(name=character.get("name") or "the hero", description=character.get("description") or "",
                                 counter=COUNTER_RULE if counter else "", script=script.strip())
-    if gemini_key:
-        for model, _ in hashtags.ATTEMPTS:
-            try:
-                answer = hashtags._ask(gemini_key, model, prompt, False)
-                scenes = _clean_scenes(_json_from(list(hashtags._texts(answer))[-1]), script)
-                if scenes:
-                    return scenes, f"Gemini ({model})"
-                log(f"Gemini {model} changed the narration - trying again")
-            except Exception as ex:  # noqa: BLE001 - busy, out of free requests, bad JSON: next one
-                log(f"Gemini {model} failed: {type(ex).__name__} {str(ex)[:120]}")
+    keys = hashtags.key_list(gemini_keys)
+    refused = set()
+    for i, key, model, _ in hashtags.attempts(keys):
+        if i in refused:
+            continue
+        name = f" (key {i + 1})" if len(keys) > 1 else ""
+        try:
+            answer = hashtags._ask(key, model, prompt, False)
+            scenes = _clean_scenes(_json_from(list(hashtags._texts(answer))[-1]), script)
+            if scenes:
+                hashtags.worked(i)
+                return scenes, f"Gemini ({model}){name}"
+            log(f"Gemini {model}{name} changed the narration - trying again")
+        except urllib.error.HTTPError as ex:
+            body = ex.read().decode("utf-8", "replace")[:300]
+            if ex.code in (400, 401, 403) and re.search(r"API.?key|PERMISSION|UNAUTHENTICATED", body, re.I):
+                refused.add(i)
+                log(f"Gemini key {i + 1} ({hashtags.masked(key)}) was refused - trying the next key")
+            elif ex.code == 429:
+                log(f"Gemini {model}{name}: out of free requests - trying the next one")
+            else:
+                log(f"Gemini {model}{name} failed: HTTP {ex.code}")
+        except Exception as ex:  # noqa: BLE001 - busy, timeout, bad JSON: next one
+            log(f"Gemini {model}{name} failed: {type(ex).__name__} {str(ex)[:120]}")
+    if keys:
+        log("No Gemini key could plan the scenes")
     if ollama_model:
         try:
             log(f"Planning with the local model {ollama_model}…")

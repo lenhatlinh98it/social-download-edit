@@ -35,6 +35,39 @@ def _ask(key, model, prompt, search):
         return json.load(r)
 
 
+def key_list(keys):
+    """The keys as a list (a single key string is still accepted), blanks and repeats dropped."""
+    keys = [keys] if isinstance(keys, str) else list(keys or [])
+    out = []
+    for k in (k.strip() for k in keys if isinstance(k, str)):
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def masked(key):
+    return f"…{key[-4:]}" if len(key) > 8 else "…"
+
+
+_last_good = [0]  # the key that answered last: tried first next time, so a used-up key is not asked again and again
+
+
+def attempts(keys):
+    """(key number from 1, key, model) to try in order: every model on one key, then the next key. Gemini's free
+    limits are per key and per model, so a key out of requests for one model may still answer with another."""
+    keys = key_list(keys)
+    if not keys:
+        return
+    start = _last_good[0] % len(keys)
+    for i in list(range(start, len(keys))) + list(range(start)):
+        for model, search in ATTEMPTS:
+            yield i, keys[i], model, search
+
+
+def worked(index):
+    _last_good[0] = index
+
+
 def _texts(obj):
     """Every "text" string in the answer, in order: the reply is the last one."""
     if isinstance(obj, dict):
@@ -57,9 +90,11 @@ def parse(text, n=5):
     return tags[:n]
 
 
-def generate(title, country, key, template="", log=None):
-    """5 hashtags for `title` on a TikTok account in `country` (JP, US…)."""
-    if not key:
+def generate(title, country, keys, template="", log=None):
+    """5 hashtags for `title` on a TikTok account in `country` (JP, US…). `keys`: one Gemini key or several - when
+    one is out of free requests or refused, the next one is used."""
+    keys = key_list(keys)
+    if not keys:
         raise HashtagError("Add your free Gemini API key in the TikTok tab first.")
     if not (title or "").strip():
         raise HashtagError("Write the title first.")
@@ -67,30 +102,42 @@ def generate(title, country, key, template="", log=None):
     template = template or DEFAULT_PROMPT
     prompt = template.replace("{market}", market).replace("{country}", (country or "").upper())
     prompt = prompt.replace("{title}", title.strip()) if "{title}" in template else f"{prompt}\n\n{title.strip()}"
-    last, codes = None, []
-    for model, search in ATTEMPTS:
+    last, codes, refused = None, [], set()
+    for i, key, model, search in attempts(keys):
+        if i in refused:
+            continue
+        name = f"key {i + 1}" if len(keys) > 1 else "the key"
         try:
             answer = _ask(key, model, prompt, search)
         except urllib.error.HTTPError as ex:
             detail = ex.read().decode("utf-8", "replace")[:300]
             if ex.code in (400, 401, 403) and re.search(r"API.?key|PERMISSION|UNAUTHENTICATED", detail, re.I):
-                raise HashtagError("The Gemini API key was refused - check it in the TikTok tab.") from None
-            last = f"{model}: HTTP {ex.code} {detail}"
+                refused.add(i)
+                last = f"{name} was refused"
+                if log:
+                    log(f"Hashtags: Gemini {name} ({masked(key)}) was refused - trying the next key")
+                continue
+            last = f"{model} with {name}: HTTP {ex.code} {detail}"
             codes.append(ex.code)
             if log:
                 log(f"Hashtags: {last}")
             continue
         except (OSError, ValueError) as ex:
-            last = f"{model}: {type(ex).__name__}"
+            last = f"{model} with {name}: {type(ex).__name__}"
             continue
         tags = parse(list(_texts(answer))[-1] if list(_texts(answer)) else "")
         if tags:
+            worked(i)
             if log:
-                log(f"Hashtags from {model}" + (" with Google Search" if search else "") + f": {' '.join(tags)}")
+                log(f"Hashtags from {model}" + (f" ({name})" if len(keys) > 1 else "") +
+                    (" with Google Search" if search else "") + f": {' '.join(tags)}")
             return tags
         last = f"{model}: no hashtags in the answer"
+    if len(refused) == len(keys):
+        raise HashtagError("The Gemini API key was refused - check it in the TikTok tab." if len(keys) == 1 else
+                           "Every Gemini API key was refused - check them in the TikTok tab.")
     if codes and all(c == 429 for c in codes):
-        raise HashtagError("Gemini's free limit is used up for now - try again later.")
+        raise HashtagError("Gemini's free limit is used up for now on every key - try again later, or add another key.")
     if codes and all(c in (429, 503) for c in codes):
         raise HashtagError("Gemini is busy right now - try again in a minute.")
     raise HashtagError(f"Gemini did not give hashtags ({last}).")

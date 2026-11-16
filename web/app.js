@@ -892,19 +892,31 @@ $("#ttRefresh").addEventListener("click", loadTT);
 /* ---------- hashtags: 5 viral tags for the profile's country, from Gemini ---------- */
 const profileCountry = (dir) => tt.profiles.find((p) => p.dir === dir)?.country || "";
 
+/* several keys: tried in order, the next one when a key is out of free requests (then the local model) */
+function showGeminiKeys(s) {
+  $("#ttGeminiKey").value = "";
+  $("#ttGeminiKey").placeholder = s.keys.length ? "Add another Gemini API key (used when the ones above run out)" : "Gemini API key";
+  $("#ttGeminiKeys").innerHTML = s.keys.map((k, i) =>
+    `<span class="tt-key mono" title="Tried ${i ? `after key ${i}` : "first"}">Key ${i + 1} ${esc(k)}<button type="button" data-rm="${i}" title="Remove this key">✕</button></span>`).join("");
+}
 async function loadHashtagSettings() {
   const s = await api.tt_hashtag_settings();
-  $("#ttGeminiKey").value = "";
-  $("#ttGeminiKey").placeholder = s.hasKey ? "Gemini API key saved — paste a new one to replace it" : "Gemini API key";
+  showGeminiKeys(s);
   $("#ttPrompt").value = s.prompt;
 }
 $("#ttGeminiLink").addEventListener("click", (e) => { e.preventDefault(); api.open_url("https://aistudio.google.com/apikey"); });
 $("#ttGeminiSave").addEventListener("click", async () => {
   const key = $("#ttGeminiKey").value.trim();
   if (!key) return;
-  await api.tt_hashtag_settings(key, null);
-  await loadHashtagSettings();
-  toast("success", "Gemini key saved");
+  const before = $$("#ttGeminiKeys .tt-key").length;
+  const s = await api.tt_hashtag_settings(key, null);
+  showGeminiKeys(s);
+  toast("success", s.keys.length > before ? "Gemini key added" : "This key is already saved", `${s.keys.length} key(s) saved`);
+});
+$("#ttGeminiKeys").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-rm]");
+  if (!b) return;
+  showGeminiKeys(await api.tt_hashtag_settings(null, null, Number(b.dataset.rm)));
 });
 $("#ttPromptSave").addEventListener("click", async () => {
   await api.tt_hashtag_settings(null, $("#ttPrompt").value);

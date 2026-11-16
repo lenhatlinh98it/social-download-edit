@@ -276,7 +276,8 @@
         </div>
         <div class="tt-bar glass tt-tags">
           <input type="password" id="ttGeminiKey" placeholder="Gemini API key" spellcheck="false" autocomplete="off">
-          <button class="btn primary sm" id="ttGeminiSave">Save key</button>
+          <button class="btn primary sm" id="ttGeminiSave" title="Add this key. With several keys, the next one is used when one runs out of free requests">Add key</button>
+          <div class="tt-keys" id="ttGeminiKeys"></div>
           <details class="tt-prompt"><summary>Prompt</summary>
             <textarea id="ttPrompt" rows="6" spellcheck="false"></textarea>
             <div class="cap-head"><span class="muted">{title} = the caption, {market} = the profile's country</span>
@@ -746,6 +747,9 @@
             </div>
             <div class="ed-group">
               <div class="ed-title">Video</div>
+              <label class="ed-field">Motion<select id="stMotion">
+                <option value="dynamic">Dynamic — camera cuts, punches on key words, light effects</option>
+                <option value="simple">Simple — one slow zoom per scene</option></select></label>
               <label class="ed-check"><input type="checkbox" id="stCaptions" checked> Captions — words light up as they are spoken</label>
               <label class="ed-check"><input type="checkbox" id="stRemoveMark" checked> Remove the corner mark of the AI pictures</label>
               <label class="ed-check"><input type="checkbox" id="stHires" checked> 2K pictures (sharper, slower)</label>
