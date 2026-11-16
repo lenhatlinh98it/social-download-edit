@@ -171,6 +171,18 @@ def save_setting(key, value):
     _write_json(SETTINGS_FILE, settings)
 
 
+def gemini_keys(settings=None):
+    """The saved Gemini keys, in the order they are tried (older settings kept a single "geminiApiKey")."""
+    settings = load_settings() if settings is None else settings
+    return hashtags.key_list(settings.get("geminiApiKeys") or settings.get("geminiApiKey") or [])
+
+
+def save_gemini_keys(keys):
+    keys = hashtags.key_list(keys)
+    save_setting("geminiApiKeys", keys)
+    save_setting("geminiApiKey", keys[0] if keys else "")  # the first key, for builds that read the old setting
+
+
 def load_saved():
     return _read_json(SAVED_FILE, [])
 
@@ -1422,20 +1434,29 @@ class Api:
         settings = load_settings()
         title = hashtags.append(caption, [])  # the title without hashtags added before
         try:
-            tags = hashtags.generate(title, country, settings.get("geminiApiKey") or "", settings.get("hashtagPrompt") or "",
+            tags = hashtags.generate(title, country, gemini_keys(settings), settings.get("hashtagPrompt") or "",
                                      lambda m: self._log("info", "tiktok", m))
         except hashtags.HashtagError as ex:
             return {"ok": False, "error": str(ex)}
         return {"ok": True, "tags": tags, "caption": hashtags.append(caption, tags)}
 
-    def tt_hashtag_settings(self, key=None, prompt=None):
-        """Read, or save when given, the Gemini key and the hashtag prompt ("" = the default prompt)."""
+    def tt_hashtag_settings(self, key=None, prompt=None, remove=None):
+        """Read, or change when given: `key` adds Gemini key(s) (several separated by new lines, spaces or commas),
+        `remove` drops the key at that position, `prompt` sets the hashtag prompt ("" = the default prompt).
+        The keys are tried in order: when one is out of free requests, the next one is used."""
         if key is not None:
-            save_setting("geminiApiKey", key.strip())
+            save_gemini_keys(gemini_keys() + re.split(r"[\s,;]+", key))
+        if remove is not None:
+            keys = gemini_keys()
+            if 0 <= int(remove) < len(keys):
+                del keys[int(remove)]
+                save_gemini_keys(keys)
         if prompt is not None:
             save_setting("hashtagPrompt", "" if prompt.strip() == hashtags.DEFAULT_PROMPT.strip() else prompt.strip())
         settings = load_settings()
-        return {"hasKey": bool(settings.get("geminiApiKey")), "prompt": settings.get("hashtagPrompt") or hashtags.DEFAULT_PROMPT}
+        keys = gemini_keys(settings)
+        return {"hasKey": bool(keys), "keys": [hashtags.masked(k) for k in keys],
+                "prompt": settings.get("hashtagPrompt") or hashtags.DEFAULT_PROMPT}
 
     def tt_set_country(self, profile_dir, country):
         countries = load_settings().get("ttCountries") or {}
@@ -1994,7 +2015,7 @@ class Api:
                       "artStyle": "", "music": "none", "musicPrompt": "Instrumental only, no vocals. Warm, upbeat, "
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
-                      "removeMark": True, "hires": True, "character": ""}
+                      "removeMark": True, "hires": True, "character": "", "motion": "dynamic"}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2047,7 +2068,7 @@ class Api:
         except (OSError, ValueError, tiktok.PostError):
             profiles = []
         return {"ok": True, "opts": {**self.STORY_DEFAULTS, **(s.get("story") or {})}, "profiles": profiles,
-                "chromeRoot": bool(root), "characters": self._story_characters(), "gemini": bool(s.get("geminiApiKey")),
+                "chromeRoot": bool(root), "characters": self._story_characters(), "gemini": len(gemini_keys(s)),
                 "ollama": smartcut.ollama_models() if smartcut else None, "folder": self._story_root()}
 
     def story_save(self, opts):
@@ -2130,7 +2151,7 @@ class Api:
         progress, log = self._story_logger("plan")
         _, char = self._story_character(slug)
         progress("Splitting the script into scenes…", None)
-        key = load_settings().get("geminiApiKey") or ""
+        key = gemini_keys()
         local = smartcut.DEFAULT_LLM if smartcut and smartcut.DEFAULT_LLM in (smartcut.ollama_models() or []) else ""
         scenes, engine_name = story.plan_scenes(script, char, key, local, counter, log)
         log(f"{len(scenes)} scenes planned with {engine_name}")
@@ -2205,7 +2226,8 @@ class Api:
                                                   or old.get("musicPrompt") != opts["musicPrompt"])
         project = {"title": title, "character": slug, "narration": narration, "voice": "voice.wav", "voiceName": opts["voice"],
                    "music": music, "musicPrompt": opts["musicPrompt"], "flowProject": old.get("flowProject"),
-                   "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22}, "scenes": scenes}
+                   "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22, "motion": opts["motion"]},
+                   "scenes": scenes}
 
         def save():
             with open(pj, "w", encoding="utf-8") as f:
@@ -2229,20 +2251,25 @@ class Api:
                     progress("Making the background music in Flow Music…", 0.11)
                     s.music(opts["musicPrompt"], os.path.join(folder, music))
                 if jobs:
-                    total_jobs = len(jobs)
-                    done = [0]
+                    total = len(scenes)
+                    done = [total - len(jobs)]  # pictures kept from an earlier run that stopped
 
                     def picture(_p, _d):
                         done[0] += 1
-                        progress(f"Pictures {done[0]}/{total_jobs}…", 0.15 + 0.55 * done[0] / total_jobs)
-                    progress(f"Drawing {total_jobs} pictures in Flow…", 0.15)
-                    project["flowProject"], failed = s.flow_pictures(jobs, [sheet], project.get("flowProject"),
-                                                                     hires=opts.get("hires", True), on_picture=picture)
-                    save()
+                        progress(f"Pictures {done[0]}/{total}…", 0.15 + 0.55 * done[0] / total)
+
+                    def flow_project(url):  # kept right away: a run that stops continues in the same Flow project
+                        project["flowProject"] = url
+                        save()
+                    if done[0]:
+                        log(f"Continuing: {done[0]} of {total} pictures are already done")
+                    progress(f"Pictures {done[0]}/{total}…", 0.15 + 0.55 * done[0] / total)
+                    _, failed = s.flow_pictures(jobs, [sheet], project.get("flowProject"), hires=opts.get("hires", True),
+                                                on_picture=picture, on_project=flow_project)
                     if failed:
                         log(f"{len(failed)} picture(s) failed - trying them once more")
                         _, failed = s.flow_pictures(failed, [sheet], project["flowProject"], hires=opts.get("hires", True),
-                                                    on_picture=picture)
+                                                    on_picture=picture, on_project=flow_project)
                     if failed:
                         raise RuntimeError(f"Flow could not draw {len(failed)} scene(s). Change their description and "
                                            "render again - the finished pictures are kept.")
@@ -2259,7 +2286,14 @@ class Api:
                                       lambda _v: None, cancel, log)
         words = [(w["start"], w["end"], w["word"]) for seg in segs for w in seg["words"]]
         dst = editor.unique_output(folder, safe_name(title, fallback="Story", limit=100))
-        res = story.render(ffmpeg, ffprobe, folder, words, dst, lambda v: progress("Rendering…", 0.76 + 0.24 * v), cancel, log)
+        yunet = None
+        if opts["motion"] == "dynamic":
+            try:  # frames the close shots on the face
+                yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
+            except OSError as ex:
+                log(f"Face model unavailable ({ex}) - close shots aim at the upper middle")
+        res = story.render(ffmpeg, ffprobe, folder, words, dst, lambda v: progress("Rendering…", 0.76 + 0.24 * v), cancel, log,
+                           yunet)
         self._emit("stDone", path=dst, name=os.path.basename(dst), duration=res["duration"], folder=folder, title=title)
         self._log("success", "story", f"{title}: {res['duration']:.0f} s video made", dst)
         self._notify("Story video finished", f"{title} ({res['duration']:.0f} s)")

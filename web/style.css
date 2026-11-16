@@ -313,6 +313,12 @@ input:focus { border-color: rgba(139,92,246,.7); box-shadow: 0 0 0 4px rgba(139,
 .tt-root { flex: 1; min-width: 0; }
 .tt-tags { flex-wrap: wrap; }
 .tt-tags #ttGeminiKey { flex: 1; min-width: 200px; }
+.tt-keys { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.tt-keys:empty { display: none; }
+.tt-key { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 999px;
+  font-size: 12px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1); }
+.tt-key button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 11px; }
+.tt-key button:hover { color: #ff6b7a; }
 .tt-prompt { flex-basis: 100%; }
 .tt-prompt summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .tt-prompt textarea { width: 100%; margin: 8px 0; resize: vertical; }

@@ -534,12 +534,31 @@ class Session:
             raise self.fail("Collecting the pictures in Flow", ex) from None
         return {want[k][0] for k in got}
 
-    def flow_pictures(self, jobs, refs, project_url=None, ratio="9:16", hires=True, on_picture=lambda *_: None, batch=6):
+    def flow_pictures(self, jobs, refs, project_url=None, ratio="9:16", hires=True, on_picture=lambda *_: None, batch=6,
+                      on_project=lambda _url: None):
         """`jobs`: [(prompt, dst)]. Sends prompts in batches (the reference pictures are uploaded once, then kept
         attached or picked again from the project's uploads), waits, saves the pictures. Returns the project URL and the
-        jobs that failed (the caller may try them once more)."""
+        jobs that failed (the caller may try them once more). `on_project` gets the project URL as soon as it is open,
+        so a render that stops halfway continues in the same project."""
         url = self.flow_open(project_url)
+        on_project(url)
         self.flow_settings(ratio)
+        if project_url and "/project/" in project_url:
+            # continuing: pictures drawn last time but not saved yet (the run stopped mid-batch) are still there
+            self.flow_wait_idle()
+            try:
+                got = self.flow_collect(jobs, hires, on_picture)
+            except (LabsError, PlaywrightError, PlaywrightTimeout) as ex:  # draw them all instead
+                self.log(f"Flow: could not pick up the pictures made last time ({str(ex).splitlines()[0][:120]})")
+                got = set()
+            if got:
+                self.log(f"Flow: picked up {len(got)} picture(s) drawn last time")
+            jobs = [j for j in jobs if j[0] not in got]
+            self._back_to_project()
+            if "/edit/" in self.page.url:
+                self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                self._prompt_bar().wait_for(timeout=60000)
+                self.wait(1500)
         failed = []
         for k in range(0, len(jobs), batch):
             part = jobs[k:k + batch]

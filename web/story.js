@@ -10,7 +10,7 @@ function stOpts() {
     profile: $("#stProfile").value, voice: $("#stVoice").value.trim() || "Knox", voiceStyle: $("#stVoiceStyle").value.trim(),
     music: st.music, musicPrompt: $("#stMusicPrompt").value.trim(), musicFile: st.musicFile,
     captions: $("#stCaptions").checked, counter: $("#stCounter").checked, removeMark: $("#stRemoveMark").checked,
-    hires: $("#stHires").checked, character: $("#stChar").value,
+    hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
   };
 }
 
@@ -72,6 +72,9 @@ function stRender() {
   $("#stStart").classList.toggle("hidden", st.running);
   $("#stCancel").classList.toggle("hidden", !st.running);
   $("#stStart").disabled = busy || !st.scenes.length;
+  // a render that stopped keeps what it made (pictures, voice, music, the Flow project): this picks it up there
+  $("#stStart").textContent = st.stopped ? "3 · Continue render" : "3 · Render video";
+  $("#stStart").title = st.stopped ? "Keeps the pictures already made and continues with the rest" : "";
   $("#stPlan").disabled = $("#stCharMake").disabled = $("#stCharFile").disabled = busy;
   $$("#stMusic button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.music));
   $("#stMusicPrompt").hidden = st.music !== "flow";
@@ -96,6 +99,7 @@ async function stLoad() {
     $("#stCounter").checked = o.counter;
     $("#stRemoveMark").checked = o.removeMark;
     $("#stHires").checked = o.hires;
+    $("#stMotion").value = o.motion || "dynamic";
     st.profile = o.profile;
     st.ready = true;
   }
@@ -105,7 +109,9 @@ async function stLoad() {
     ? `<option value="">Choose…</option>` + res.profiles.map((p) => `<option value="${esc(p.dir)}">${esc(p.name)}</option>`).join("")
     : `<option value="">Set the Chrome Portable folder in the TikTok tab first</option>`;
   prof.value = res.profiles.some((p) => p.dir === keep) ? keep : "";
-  $("#stEngine").textContent = res.gemini ? "Scenes: Gemini (local model if it fails)" : "Scenes: local model (add a Gemini key in the TikTok tab for better scenes)";
+  $("#stEngine").textContent = res.gemini
+    ? `Scenes: Gemini · ${res.gemini} key${res.gemini > 1 ? "s, the next one when a key runs out" : ""} (local model when all fail)`
+    : "Scenes: local model (add a Gemini key in the TikTok tab for better scenes)";
   stRenderChars();
   stRender();
 }
@@ -116,6 +122,7 @@ $("#stCharMake").addEventListener("click", async () => {
   const res = await api.story_make_character($("#stCharName").value, $("#stCharDesc").value, $("#stCharStyle").value, stOpts());
   if (!res.ok) return toast("error", "Can't draw the character", res.error);
   st.running = true;
+  st.renderRun = false;
   stStart("Drawing the character…");
 });
 $("#stCharFile").addEventListener("click", async () => {
@@ -133,6 +140,8 @@ $("#stPlan").addEventListener("click", async () => {
   const res = await api.story_plan($("#stScript").value, $("#stChar").value, $("#stCounter").checked);
   if (!res.ok) return toast("error", "Can't split the script", res.error);
   st.running = true;
+  st.renderRun = false;
+  st.stopped = false;
   stStart("Splitting the script into scenes…");
 });
 $("#stScenes").addEventListener("input", (e) => {
@@ -160,7 +169,7 @@ $("#stMusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();
   if (res.ok) { st.musicFile = res.path; stRender(); }
 });
-["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires"]
+["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion"]
   .forEach((id) => $(id).addEventListener("change", () => api.story_save(stOpts())));
 
 /* ---------- step 3: render ---------- */
@@ -177,7 +186,9 @@ $("#stStart").addEventListener("click", async () => {
   const res = await api.story_render($("#stTitle").value, $("#stChar").value, st.scenes, stOpts());
   if (!res.ok) return toast("error", "Can't render", res.error);
   st.running = true;
-  stStart("Starting…");
+  st.renderRun = true;
+  stStart(st.stopped ? "Continuing…" : "Starting…");
+  st.stopped = false;
 });
 $("#stCancel").addEventListener("click", () => api.editor_cancel());
 $("#stEdit").addEventListener("click", () => st.result && window.openQueue([{ file: st.result.path, title: st.result.title }]));
@@ -229,7 +240,10 @@ Object.assign(handlers, {
 const busyBeforeSt = handlers.busy;
 handlers.busy = (e) => {
   busyBeforeSt(e);
-  if (!e.busy && st.running) stFinish("Stopped — see the log", false);
+  if (!e.busy && st.running) {
+    st.stopped = st.renderRun;
+    stFinish(st.renderRun ? "Stopped — press Continue render to pick up where it stopped" : "Stopped — see the log", false);
+  }
   stRender();
 };
 
