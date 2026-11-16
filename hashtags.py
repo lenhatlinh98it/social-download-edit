@@ -95,7 +95,7 @@ def generate(title, country, keys, template="", log=None):
     one is out of free requests or refused, the next one is used."""
     keys = key_list(keys)
     if not keys:
-        raise HashtagError("Add your free Gemini API key in the TikTok tab first.")
+        raise HashtagError("Add your free Gemini API key in the Settings tab first.")
     if not (title or "").strip():
         raise HashtagError("Write the title first.")
     market = MARKETS.get((country or "").upper(), (country or "").upper() or "the worldwide")
@@ -134,8 +134,8 @@ def generate(title, country, keys, template="", log=None):
             return tags
         last = f"{model}: no hashtags in the answer"
     if len(refused) == len(keys):
-        raise HashtagError("The Gemini API key was refused - check it in the TikTok tab." if len(keys) == 1 else
-                           "Every Gemini API key was refused - check them in the TikTok tab.")
+        raise HashtagError("The Gemini API key was refused - check it in the Settings tab." if len(keys) == 1 else
+                           "Every Gemini API key was refused - check them in the Settings tab.")
     if codes and all(c == 429 for c in codes):
         raise HashtagError("Gemini's free limit is used up for now on every key - try again later, or add another key.")
     if codes and all(c in (429, 503) for c in codes):

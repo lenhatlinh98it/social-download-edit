@@ -280,14 +280,50 @@ def _smooth(u):
     return u * u * (3 - 2 * u)
 
 
+class Clip:
+    """A scene's stock footage, read in step with the render: scene time -> clip time, slowed down to 0.6x at most
+    to fill a longer scene, then holding its last frame."""
+
+    def __init__(self, path, duration):
+        cap = cv2.VideoCapture(path)
+        self.path, self.fps = path, cap.get(cv2.CAP_PROP_FPS) or 25.0
+        self.n = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        cap.release()
+        self.speed = max(0.6, min(1.0, self.n / self.fps / max(duration, 1e-3)))
+        self.cap, self.idx, self.cur = None, -1, None
+
+    def at(self, lt):
+        k = min(self.n - 1, max(0, int(lt * self.speed * self.fps)))
+        if self.cap is None or k < self.idx:  # asked for an earlier frame (a whip pan looks back): start over
+            self.close()
+            self.cap, self.idx = cv2.VideoCapture(self.path), -1
+        while self.idx < k:
+            ok, f = self.cap.read()
+            if not ok:
+                self.n = max(1, self.idx + 1)
+                break
+            self.idx, self.cur = self.idx + 1, f
+        return self.cur
+
+    def close(self):
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+
+
+def _picture(src, lt):
+    return src.at(lt) if isinstance(src, Clip) else src
+
+
 class Dynamic:
     """Each scene is cut into 2-3 shots of its picture (wide / medium / close on the face, every ~1.4-2.4 s), each
     with its own push or drift; a zoom punch and a shake on key words, a whip pan with a flash into a scene marked
-    "whip", a drifting warm light leak, floating dust, film grain and a vignette."""
+    "whip", a drifting warm light leak, floating dust, film grain and a vignette. A scene with stock footage
+    (`imgs[i]` is a Clip) is one wide shot: the footage moves already."""
 
     def __init__(self, scenes, imgs, spots, starts, total, words, W, H, seed=7):
         import random
-        self.scenes, self.imgs, self.spots, self.W, self.H = scenes, imgs, spots, W, H
+        self.scenes, self.imgs, self.spots, self.starts, self.W, self.H = scenes, imgs, spots, starts, W, H
         rng = random.Random(seed)
         ends = starts[1:] + [total]
         self.shots = []  # (start, end, scene, size, motion)
@@ -297,7 +333,9 @@ class Dynamic:
             seq = (["wide", "close", "medium"] if i % 2 == 0 else ["medium", "close", "wide"])[:n]
             if d < 1.2:
                 seq = ["close" if i % 2 else "medium"]
-            cut = [a + d * k / len(seq) for k in range(len(seq))] + [b]
+            if isinstance(imgs[i], Clip):
+                seq = ["wide"]
+            cut =[a + d * k / len(seq) for k in range(len(seq))] + [b]
             for k, size in enumerate(seq):
                 self.shots.append((cut[k], cut[k + 1], i, size, rng.choice(["in", "out", "left", "right", "up"])))
         self.cuts = [s[0] for s in self.shots[1:]]
@@ -320,9 +358,10 @@ class Dynamic:
                       rng.uniform(0, 6.28)) for _ in range(46)]
         self.ly, self.lx = np.mgrid[0:H // 4, 0:W // 4].astype(np.float32) * 4
 
-    def view(self, i, size, motion, u, zoom=1.0, dx=0.0, dy=0.0):
-        """A W x H window of scene i's picture framed `size` around the face, moving over the shot (u = 0..1)."""
-        img, (fx, fy, _) = self.imgs[i], self.spots[i]
+    def view(self, i, size, motion, u, t, zoom=1.0, dx=0.0, dy=0.0):
+        """A W x H window of scene i's picture (its footage's frame at time t) framed `size` around the face, moving
+        over the shot (u = 0..1)."""
+        img, (fx, fy, _) = _picture(self.imgs[i], t - self.starts[i]), self.spots[i]
         h, w = img.shape[:2]
         frac = SHOT_SIZE[size] / {"in": 1 + 0.07 * u, "out": 1.07 - 0.07 * u}.get(motion, 1.04) / zoom
         cw, ch = w * frac, w * frac * self.H / self.W
@@ -358,11 +397,11 @@ class Dynamic:
         shake = _near(t, self.punches, 0.0, 0.22)
         zoom = (1 + 0.085 * hit ** 2) * (1 + 0.035 * _near(t, self.cuts, 0.0, 0.16))  # a small punch-in on every cut
         dx, dy = (self.rng.random() - 0.5) * 0.018 * shake, (self.rng.random() - 0.5) * 0.018 * shake
-        out = self.view(i, size, motion, u, zoom, dx, dy)
+        out = self.view(i, size, motion, u, t, zoom, dx, dy)
         w = next((x for x in self.whips if x - WHIP <= t < x + WHIP), None)
         if w is not None:  # whip pan into a time jump
             pa, pb = self._shot_at(w - 1e-3), self._shot_at(w + 1e-3)
-            out = whip(self.view(pa[2], pa[3], pa[4], 1.0), self.view(pb[2], pb[3], pb[4], 0.0),
+            out = whip(self.view(pa[2], pa[3], pa[4], 1.0, w - 1e-3), self.view(pb[2], pb[3], pb[4], 0.0, w),
                        _smooth((t - (w - WHIP)) / (2 * WHIP)))
         f = out.astype(np.float32)
         f = 255 - (255 - f) * (1 - self._leak(t, 0.10 + 0.35 * _near(t, self.whips, 0.3, 0.9)) / 255)  # screen blend
@@ -447,8 +486,11 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=Non
         if hud.get("right"):
             ev.append(f"Dialogue: 1,{_t(a)},{_t(b)},HudR,,0,0,0,,{POP if hud['right'] != old.get('right') else ''}{_esc(hud['right'])}")
         if s.get("pop"):
+            # with the captions in the middle (keys), the pop goes higher up so the two never cover each other
+            at = rf"\pos({W // 2},{int(H * 0.32)})" if captions and keys is not None else ""
             ev.append(f"Dialogue: 3,{_t(a)},{_t(min(b, a + 1.1))},Pop,,0,0,0,,"
-                      r"{\fscx40\fscy40\t(0,180,\fscx115\fscy115)\t(180,320,\fscx100\fscy100)\fad(0,250)}" + _esc(s["pop"]))
+                      r"{\fscx40\fscy40\t(0,180,\fscx115\fscy115)\t(180,320,\fscx100\fscy100)\fad(0,250)"
+                      + at + "}" + _esc(s["pop"]))
     if captions and keys is not None:
         for g_start, g_end, g in groups:
             text = " ".join((GOLD + _esc(w.strip().upper()) + WHITE) if ws in keys else _esc(w.strip().upper())
@@ -506,13 +548,23 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
 
     dynamic = opts.get("motion", "dynamic") == "dynamic"
     workdir = tempfile.mkdtemp(prefix="grabber-story-")
+    srcs = []
     try:
         imgs = [read_image(os.path.join(project_dir, s["image"])) for s in scenes]
+        srcs = list(imgs)  # a scene's stock footage, when it has some, instead of its picture
+        for i, s in enumerate(scenes):
+            clip = os.path.join(project_dir, s["stock"]) if s.get("stock") else ""
+            if clip and os.path.isfile(clip):
+                local = os.path.join(workdir, f"stock{i:03d}.mp4")  # OpenCV cannot open every unicode path
+                shutil.copyfile(clip, local)
+                srcs[i] = Clip(local, durs[i])
+        if any(isinstance(x, Clip) for x in srcs):
+            log(f"{sum(1 for x in srcs if isinstance(x, Clip))} of {len(scenes)} scenes use stock footage")
         dyn = None
         if dynamic:
             spots = [face_spot(img, yunet) for img in imgs]
             log(f"Dynamic camera: faces found on {sum(1 for s in spots if s != NO_FACE)} of {len(spots)} pictures")
-            dyn = Dynamic(scenes, imgs, spots, starts, total, words, W, H)
+            dyn = Dynamic(scenes, srcs, spots, starts, total, words, W, H)
             dyn.sound(os.path.join(workdir, "sfx.wav"), total)
             write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total,
                       caption_groups(words, total, starts[1:], size=2), W, H, opts.get("captions", True), key_words(words))
@@ -556,9 +608,9 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
                 if dyn:
                     out, _ = dyn.frame(t, f)
                 else:
-                    out = scene_frame(i, scenes[i], imgs[i], lt, d, W, H)
+                    out = scene_frame(i, scenes[i], _picture(srcs[i], lt), lt, d, W, H)
                     if i + 1 < len(scenes) and scenes[i + 1].get("transition") == "whip" and lt > d - WHIP:
-                        nxt = scene_frame(i + 1, scenes[i + 1], imgs[i + 1], 0.0, durs[i + 1], W, H)
+                        nxt = scene_frame(i + 1, scenes[i + 1], _picture(srcs[i + 1], 0.0), 0.0, durs[i + 1], W, H)
                         out = whip(out, nxt, (lt - (d - WHIP)) / WHIP)
                 hud = scenes[i].get("hud") or {}
                 if hud.get("bar") is not None:
@@ -582,6 +634,9 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
         log(f"Rendered {total:.1f} s with {label}")
         return {"path": dst, "duration": total, "scenes": len(scenes), "starts": starts}
     finally:
+        for x in srcs:
+            if isinstance(x, Clip):
+                x.close()  # the clip files are open: Windows would keep them
         shutil.rmtree(workdir, ignore_errors=True)
 
 

@@ -11,6 +11,7 @@ function stOpts() {
     music: st.music, musicPrompt: $("#stMusicPrompt").value.trim(), musicFile: st.musicFile,
     captions: $("#stCaptions").checked, counter: $("#stCounter").checked, removeMark: $("#stRemoveMark").checked,
     hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
+    stock: $("#stStock").checked,
   };
 }
 
@@ -100,6 +101,7 @@ async function stLoad() {
     $("#stRemoveMark").checked = o.removeMark;
     $("#stHires").checked = o.hires;
     $("#stMotion").value = o.motion || "dynamic";
+    $("#stStock").checked = o.stock !== false;
     st.profile = o.profile;
     st.ready = true;
   }
@@ -107,11 +109,11 @@ async function stLoad() {
   const keep = prof.value || st.profile;
   prof.innerHTML = res.chromeRoot
     ? `<option value="">Choose…</option>` + res.profiles.map((p) => `<option value="${esc(p.dir)}">${esc(p.name)}</option>`).join("")
-    : `<option value="">Set the Chrome Portable folder in the TikTok tab first</option>`;
+    : `<option value="">Set the Chrome Portable folder in the Settings tab first</option>`;
   prof.value = res.profiles.some((p) => p.dir === keep) ? keep : "";
   $("#stEngine").textContent = res.gemini
     ? `Scenes: Gemini · ${res.gemini} key${res.gemini > 1 ? "s, the next one when a key runs out" : ""} (local model when all fail)`
-    : "Scenes: local model (add a Gemini key in the TikTok tab for better scenes)";
+    : "Scenes: local model (add a Gemini key in the Settings tab for better scenes)";
   stRenderChars();
   stRender();
 }
@@ -169,7 +171,7 @@ $("#stMusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();
   if (res.ok) { st.musicFile = res.path; stRender(); }
 });
-["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion"]
+["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock"]
   .forEach((id) => $(id).addEventListener("change", () => api.story_save(stOpts())));
 
 /* ---------- step 3: render ---------- */

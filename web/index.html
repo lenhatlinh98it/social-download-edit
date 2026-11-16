@@ -56,8 +56,8 @@
           <span class="tab-badge" id="historyCount">0</span>
         </button>
         <button class="tab" data-view="tiktok">
-          <svg viewBox="0 0 24 24"><path d="M3.4 20.4l17.4-7.5a1 1 0 0 0 0-1.8L3.4 3.6a.99.99 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>
-          TikTok
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          Settings
         </button>
         <button class="tab owner-only" data-view="research">
           <svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 4 8-8M15 8h5v5"/></svg>
@@ -284,6 +284,16 @@
               <span><button class="btn ghost sm" id="ttPromptReset">Default</button>
               <button class="btn primary sm" id="ttPromptSave">Save prompt</button></span></div>
           </details>
+        </div>
+        <div class="saved-head owner-only">
+          <h2>Stock footage</h2>
+          <span class="muted">Story video puts real footage from Pixabay (free, commercial use) between the pictures. The key is free:
+            <a href="#" id="pxKeyLink">log in to Pixabay → API docs</a>, the key is shown there.</span>
+        </div>
+        <div class="tt-bar glass tt-tags owner-only">
+          <input type="password" id="pxKey" placeholder="Pixabay API key" spellcheck="false" autocomplete="off">
+          <button class="btn primary sm" id="pxKeySave">Save key</button>
+          <div class="tt-keys" id="pxKeyShow"></div>
         </div>
         <div class="saved-head">
           <h2>Recent posts</h2>
@@ -729,7 +739,7 @@
             <div class="ed-group">
               <div class="ed-title">Google account</div>
               <label class="ed-field">Chrome profile signed in to Google<select id="stProfile"></select></label>
-              <div class="muted st-hint">Flow, AI Studio and Flow Music run in this profile (Chrome Portable, set in the TikTok tab). Sign in to them once in it.</div>
+              <div class="muted st-hint">Flow, AI Studio and Flow Music run in this profile (Chrome Portable, set in the Settings tab). Sign in to them once in it.</div>
             </div>
             <div class="ed-group">
               <div class="ed-title">Voice (AI Studio)</div>
@@ -750,6 +760,7 @@
               <label class="ed-field">Motion<select id="stMotion">
                 <option value="dynamic">Dynamic — camera cuts, punches on key words, light effects</option>
                 <option value="simple">Simple — one slow zoom per scene</option></select></label>
+              <label class="ed-check" title="About half the scenes show real footage from Pixabay (free, commercial use) between the pictures of the character"><input type="checkbox" id="stStock" checked> Stock footage between the pictures (Pixabay)</label>
               <label class="ed-check"><input type="checkbox" id="stCaptions" checked> Captions — words light up as they are spoken</label>
               <label class="ed-check"><input type="checkbox" id="stRemoveMark" checked> Remove the corner mark of the AI pictures</label>
               <label class="ed-check"><input type="checkbox" id="stHires" checked> 2K pictures (sharper, slower)</label>

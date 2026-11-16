@@ -635,6 +635,7 @@ async function loadTT() {
   Object.assign(tt, await api.tt_state());
   renderTT();
   loadHashtagSettings();
+  loadPixabay();
 }
 
 function renderTT() {
@@ -686,8 +687,8 @@ function fillWhen() {
 async function openPostDialog(file, title) {
   await loadTT();
   if (!tt.profiles.length) {
-    toast("error", "No Chrome profiles yet", "Choose your Chrome Portable folder in the TikTok tab first.",
-      { label: "Open TikTok tab", run: () => setView("tiktok") });
+    toast("error", "No Chrome profiles yet", "Choose your Chrome Portable folder in the Settings tab first.",
+      { label: "Open Settings", run: () => setView("tiktok") });
     return;
   }
   tt.file = file;
@@ -748,8 +749,8 @@ async function openPostManyDialog(items) {
   if (items.length === 1) return openPostDialog(items[0].file, items[0].caption);
   await loadTT();
   if (!tt.profiles.length) {
-    toast("error", "No Chrome profiles yet", "Choose your Chrome Portable folder in the TikTok tab first.",
-      { label: "Open TikTok tab", run: () => setView("tiktok") });
+    toast("error", "No Chrome profiles yet", "Choose your Chrome Portable folder in the Settings tab first.",
+      { label: "Open Settings", run: () => setView("tiktok") });
     return;
   }
   ttm.items = items.map((it) => ({ ...it, when: "" }));
@@ -918,6 +919,27 @@ $("#ttGeminiKeys").addEventListener("click", async (e) => {
   if (!b) return;
   showGeminiKeys(await api.tt_hashtag_settings(null, null, Number(b.dataset.rm)));
 });
+/* ---------- Pixabay key: stock footage for Story video ---------- */
+function showPixabay(s) {
+  $("#pxKey").value = "";
+  $("#pxKey").placeholder = s.hasKey ? "Replace the Pixabay API key" : "Pixabay API key";
+  $("#pxKeyShow").innerHTML = s.hasKey
+    ? `<span class="tt-key mono">Key ${esc(s.key)}<button type="button" data-rm="1" title="Remove the key">✕</button></span>` : "";
+}
+async function loadPixabay() {
+  if ($("#pxKey")) showPixabay(await api.pixabay_settings());
+}
+$("#pxKeyLink")?.addEventListener("click", (e) => { e.preventDefault(); api.open_url("https://pixabay.com/api/docs/"); });
+$("#pxKeySave")?.addEventListener("click", async () => {
+  const key = $("#pxKey").value.trim();
+  if (!key) return;
+  showPixabay(await api.pixabay_settings(key));
+  toast("success", "Pixabay key saved", "Story video can add stock footage");
+});
+$("#pxKeyShow")?.addEventListener("click", async (e) => {
+  if (e.target.closest("button[data-rm]")) showPixabay(await api.pixabay_settings(""));
+});
+
 $("#ttPromptSave").addEventListener("click", async () => {
   await api.tt_hashtag_settings(null, $("#ttPrompt").value);
   toast("success", "Prompt saved");
@@ -1164,14 +1186,14 @@ const handlers = {
     if (state.view === "logs") renderLogs();
   },
   ttBatchDone: (e) => {
-    const action = { label: "Open TikTok tab", run: () => setView("tiktok") };
+    const action = { label: "Open Settings", run: () => setView("tiktok") };
     const what = e.review ? "ready for review — check each tab in Chrome and press Post" : "posted";
     toast(e.ok === e.total ? "success" : "error", `${e.ok}/${e.total} videos ${e.review ? "filled in" : "posted"}`,
-      e.ok === e.total ? `All videos ${what}.` : "See the TikTok tab or Logs for the failed ones.", action);
+      e.ok === e.total ? `All videos ${what}.` : "See the Settings tab or Logs for the failed ones.", action);
   },
   ttPosted: (e) => {
     const r = e.record;
-    const action = { label: "Open TikTok tab", run: () => setView("tiktok") };
+    const action = { label: "Open Settings", run: () => setView("tiktok") };
     if (e.batch && r.status !== "failed") { loadHistory(); if (state.view === "tiktok") loadTT(); return; }
     if (r.status === "failed") toast("error", `Posting to ${r.profileName} failed`, r.error, action);
     else if (r.status === "review") toast("info", `Ready in ${r.profileName}`, "Check the Chrome window and press Post yourself.");

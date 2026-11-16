@@ -38,9 +38,10 @@ except ImportError:
     smartcut = None
 try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome profile)
     import labs
+    import stock
     import story
 except ImportError:
-    labs = story = None
+    labs = stock = story = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -169,6 +170,12 @@ def save_setting(key, value):
     settings = load_settings()
     settings[key] = value
     _write_json(SETTINGS_FILE, settings)
+
+
+def pixabay_key(settings=None):
+    """The Pixabay API key (Settings tab); an older one saved with the Story options still counts."""
+    settings = settings if settings is not None else load_settings()
+    return (settings.get("pixabayKey") or (settings.get("story") or {}).get("pixabayKey") or "").strip()
 
 
 def gemini_keys(settings=None):
@@ -1248,7 +1255,7 @@ class Api:
         if market not in research.MARKETS or not niche:
             return {"ok": False, "error": "Choose a market and a niche."}
         if not load_settings().get("ttChromeRoot"):
-            return {"ok": False, "error": "Choose your Chrome Portable folder in the TikTok tab first (the TikTok check runs in its 'Research' profile)."}
+            return {"ok": False, "error": "Choose your Chrome Portable folder in the Settings tab first (the TikTok check runs in its 'Research' profile)."}
         return self._start_research("channels", self._research_channels_task, market, niche, fmt == "long")
 
     def _research_channels_task(self, market, niche, long=False):
@@ -1289,7 +1296,7 @@ class Api:
         if not research:
             return {"ok": False, "error": "Not available in this edition."}
         if not load_settings().get("ttChromeRoot"):
-            return {"ok": False, "error": "Choose your Chrome Portable folder in the TikTok tab first."}
+            return {"ok": False, "error": "Choose your Chrome Portable folder in the Settings tab first."}
         return self._start_research("check", self._research_check_task, (url or "").strip())
 
     def _research_check_task(self, url):
@@ -1311,7 +1318,7 @@ class Api:
             return {"ok": False, "error": "Not available in this edition."}
         root = load_settings().get("ttChromeRoot")
         if not root:
-            return {"ok": False, "error": "Choose your Chrome Portable folder in the TikTok tab first."}
+            return {"ok": False, "error": "Choose your Chrome Portable folder in the Settings tab first."}
         try:
             tiktok._open_window(root, research.RESEARCH_PROFILE, "https://www.tiktok.com/login")
         except (tiktok.PostError, OSError) as ex:
@@ -1458,6 +1465,13 @@ class Api:
         return {"hasKey": bool(keys), "keys": [hashtags.masked(k) for k in keys],
                 "prompt": settings.get("hashtagPrompt") or hashtags.DEFAULT_PROMPT}
 
+    def pixabay_settings(self, key=None):
+        """Read, or set when given ("" removes it), the Pixabay API key for Story video's stock footage."""
+        if key is not None:
+            save_setting("pixabayKey", key.strip())
+        key = pixabay_key()
+        return {"hasKey": bool(key), "key": hashtags.masked(key) if key else ""}
+
     def tt_set_country(self, profile_dir, country):
         countries = load_settings().get("ttCountries") or {}
         countries[profile_dir] = country or ""
@@ -1468,7 +1482,7 @@ class Api:
         root = load_settings().get("ttChromeRoot") or ""
         file = (req or {}).get("file") or ""
         if not root:
-            return {"ok": False, "error": "Choose your Chrome Portable folder in the TikTok tab first."}
+            return {"ok": False, "error": "Choose your Chrome Portable folder in the Settings tab first."}
         if not os.path.isfile(file):
             return {"ok": False, "error": "The video file no longer exists."}
         profile = next((pr for pr in self.tt_state()["profiles"] if pr["dir"] == req.get("profile")), None)
@@ -1493,7 +1507,7 @@ class Api:
         """Post several videos to one profile: {"profile", "review", "items": [{"file", "caption", "schedule"}]}."""
         root = load_settings().get("ttChromeRoot") or ""
         if not root:
-            return {"ok": False, "error": "Choose your Chrome Portable folder in the TikTok tab first."}
+            return {"ok": False, "error": "Choose your Chrome Portable folder in the Settings tab first."}
         profile = next((pr for pr in self.tt_state()["profiles"] if pr["dir"] == (req or {}).get("profile")), None)
         if not profile:
             return {"ok": False, "error": "Choose a Chrome profile."}
@@ -2015,7 +2029,8 @@ class Api:
                       "artStyle": "", "music": "none", "musicPrompt": "Instrumental only, no vocals. Warm, upbeat, "
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
-                      "removeMark": True, "hires": True, "character": "", "motion": "dynamic"}
+                      "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
+                      "stock": True}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2091,7 +2106,7 @@ class Api:
     def _story_profile(self, opts):
         root = load_settings().get("ttChromeRoot") or ""
         if not root:
-            raise RuntimeError("Choose the Google Chrome Portable folder in the TikTok tab first.")
+            raise RuntimeError("Choose the Google Chrome Portable folder in the Settings tab first.")
         if not opts.get("profile"):
             raise RuntimeError("Choose the Chrome profile that is signed in to Google (Flow, AI Studio).")
         return root, opts["profile"]
@@ -2281,6 +2296,8 @@ class Api:
             else:
                 s["image"] = s["original"]
         save()
+        if opts.get("stock") and pixabay_key():
+            self._story_stock(folder, scenes, old, pixabay_key(), progress, log, save)
         progress("Timing the scenes on the narration…", 0.74)
         segs, _ = smartcut.transcribe(voice, "small", os.path.join(facebook.DATA_DIR, "models"), None,
                                       lambda _v: None, cancel, log)
@@ -2297,6 +2314,50 @@ class Api:
         self._emit("stDone", path=dst, name=os.path.basename(dst), duration=res["duration"], folder=folder, title=title)
         self._log("success", "story", f"{title}: {res['duration']:.0f} s video made", dst)
         self._notify("Story video finished", f"{title} ({res['duration']:.0f} s)")
+
+    def _story_stock(self, folder, scenes, old, key, progress, log, save):
+        """Real footage (Pixabay) for about half the scenes, between the pictures of the character. Gemini picks the
+        scenes and the searches once; the clips are kept in the project and reused while a scene's search is the same."""
+        before = {s.get("text"): s for s in old.get("scenes") or []}
+        for s in scenes:
+            o = before.get(s["text"]) or {}
+            if "broll" not in s and "broll" in o:
+                s["broll"] = o["broll"]
+            if s.get("broll") and s["broll"] == o.get("broll") and o.get("stock")                     and os.path.isfile(os.path.join(folder, o["stock"])):
+                s["stock"], s["stockId"] = o["stock"], o.get("stockId")
+        if any("broll" not in s for s in scenes):
+            progress("Choosing the stock footage…", 0.72)
+            picks = stock.plan_broll(scenes, gemini_keys(), log)
+            for i, s in enumerate(scenes):
+                s["broll"] = picks.get(i, "")
+        for s in scenes:
+            if not s.get("broll"):
+                s.pop("stock", None)
+        save()
+        used = {s.get("stockId") for s in scenes if s.get("stock")}
+        todo = [(i, s) for i, s in enumerate(scenes) if s.get("broll") and not s.get("stock")]
+        for n, (i, s) in enumerate(todo):
+            progress(f"Stock footage {n + 1}/{len(todo)}: {s['broll'].split(' | ')[0]}…",
+                     0.72 + 0.02 * n / max(len(todo), 1))
+            try:
+                hit = None
+                for query in s["broll"].split(" | "):  # specific to broad: the first one that finds a clip
+                    hit = stock.search(key, query, 6.0, used)
+                    if hit:
+                        break
+                if not hit:
+                    log(f"Stock footage: nothing for “{s['broll']}” - scene {i + 1} keeps its picture")
+                    continue
+                vid, url, _dur = hit
+                rel = os.path.join("stock", f"{i + 1:03d}.mp4")
+                stock.download(url, os.path.join(folder, rel))
+                s["stock"], s["stockId"] = rel, vid
+                used.add(vid)
+                save()
+            except (stock.StockError, OSError) as ex:
+                log(f"Stock footage stopped: {ex} - the other scenes keep their pictures")
+                break
+        log(f"Stock footage: {sum(1 for s in scenes if s.get('stock'))} of {len(scenes)} scenes")
 
     def _notify(self, title, message):
         try:
