@@ -582,6 +582,19 @@ class Session:
         return url, failed
 
     # ---------- AI Studio: narration ----------
+    _VOICE_NAMES_JS = r"""() => {
+        // the voice names listed in the speaker panel (right half of the page)
+        const skip = /^(Voice|Voices|Style|Pace|Accent|Audio|Profile|Speaker|Settings|Director|Search|Close|Male|Female|Masculine|Feminine|Neutral|Language|Gender|Pitch|Run|Create|Delete|Save|Cancel)$/i;
+        const seen = new Set();
+        for (const e of document.querySelectorAll('button, [role=option], li, mat-list-item')) {
+            const r = e.getBoundingClientRect();
+            if (!r.width || r.x < innerWidth * 0.5) continue;
+            const first = (e.innerText || '').trim().split('\n')[0].trim();
+            if (/^[A-Z][a-z]{1,11}$/.test(first) && !skip.test(first)) seen.add(first);
+        }
+        return [...seen].slice(0, 40);
+    }"""
+
     def tts(self, text, dst, voice="Knox", style=""):
         """Narrate `text` with a Gemini TTS voice in AI Studio and save the WAV to `dst`."""
         self.log(f"AI Studio: narrating {len(text.split())} words with {voice}…")
@@ -603,33 +616,36 @@ class Session:
             search = p.locator("input[placeholder*='voices' i], textarea[placeholder*='voices' i]").or_(
                 p.locator("[placeholder*='voices' i]")).first
             search.wait_for(timeout=20000)
+            # the voice list loads a moment after the panel opens: an empty list is "not loaded yet", not "no voice"
+            # (reading part of the story in the default voice mixes two voices in one video)
+            names = []
+            for _ in range(40):
+                names = p.evaluate(self._VOICE_NAMES_JS)
+                if names:
+                    break
+                self.wait(500)
+            if not names:
+                shot = self.snap("ai-studio-voices")
+                raise LabsError("AI Studio's voice list did not load - render again (the pictures are kept)."
+                                + (f" | Screenshot: {shot}" if shot else ""))
             self._type_into(search, voice)
-            self.wait(1500)
             pick = (p.get_by_role("button", name=re.compile(rf"^{re.escape(voice)}\b", re.I))
                     .or_(p.get_by_role("option", name=re.compile(rf"^{re.escape(voice)}\b", re.I)))
                     .or_(p.get_by_text(voice, exact=True)))
-            visible = [c for c in pick.all() if c.is_visible()]
+            visible = []
+            for _ in range(16):
+                visible = [c for c in pick.all() if c.is_visible()]
+                if visible:
+                    break
+                self.wait(500)
             if visible:
                 visible[0].click()
                 self.wait(600)
             else:
                 # this account's voice list differs: say which voices it has, keep its default voice and go on
-                self._type_into(search, "")
-                self.wait(1500)
                 shot = self.snap("ai-studio-voices")
-                names = self.page.evaluate(r"""() => {
-                    const skip = /^(Voice|Voices|Style|Pace|Accent|Audio|Profile|Speaker|Settings|Director|Search|Close|Male|Female|Masculine|Feminine|Neutral|Language|Gender|Pitch|Run|Create|Delete|Save|Cancel)$/i;
-                    const seen = new Set();
-                    for (const e of document.querySelectorAll('button, [role=option], li, mat-list-item')) {
-                        const r = e.getBoundingClientRect();
-                        if (!r.width || r.x < innerWidth * 0.5) continue;
-                        const first = (e.innerText || '').trim().split('\n')[0].trim();
-                        if (/^[A-Z][a-z]{1,11}$/.test(first) && !skip.test(first)) seen.add(first);
-                    }
-                    return [...seen].slice(0, 40);
-                }""")
                 self.log(f"AI Studio has no voice “{voice}” for this account - reading with its default voice. "
-                         f"Voices it lists: {', '.join(names) or 'none found'}" + (f" | Screenshot: {shot}" if shot else ""))
+                         f"Voices it lists: {', '.join(names)}" + (f" | Screenshot: {shot}" if shot else ""))
             persona = p.locator("input[placeholder*='voice persona' i], textarea[placeholder*='voice persona' i]").or_(
                 p.locator("[placeholder*='voice persona' i]"))
             if style and persona.count() and persona.first.is_visible():
