@@ -53,7 +53,10 @@ class Session:
     def __exit__(self, *exc):
         try:
             if self.page and not self.page.is_closed():
-                self.page.close()
+                if len(self.page.context.pages) > 1:
+                    self.page.close()
+                else:  # closing a profile's last window can take the profile down while the next run opens it
+                    self.page.goto("about:blank", timeout=10000)
         except PlaywrightError:
             pass
         try:
@@ -758,11 +761,27 @@ class Session:
         p = self.page
         try:
             more = p.get_by_role("button", name=f"More options for {title}", exact=True)
-            (more.first if more.count() else p.get_by_role("button", name=re.compile(r"^More options for ", re.I)).first).click()
-            p.get_by_text(re.compile(r"^Download$", re.I)).first.hover()
-            wav = p.get_by_text(re.compile(r"^WAV$", re.I)).first
-            wav.wait_for(timeout=10000)
-            return self.download(lambda: wav.click(), dst, timeout=300000)
+            more = more.first if more.count() else p.get_by_role("button", name=re.compile(r"^More options for ", re.I)).first
+            wav = p.get_by_text(re.compile(r"^WAV$", re.I)).filter(visible=True).first
+            for attempt in range(3):  # the Download sub-menu does not always open on hover: then click it, or reopen the menu
+                download = p.get_by_text(re.compile(r"^Download$", re.I)).filter(visible=True)
+                if not download.count():
+                    more.click()
+                    download.first.wait_for(timeout=10000)
+                download.first.hover()
+                try:
+                    wav.wait_for(timeout=3000)
+                except PlaywrightTimeout:
+                    download.first.click()
+                    try:
+                        wav.wait_for(timeout=3000)
+                    except PlaywrightTimeout:
+                        self.log(f"Flow Music: the WAV choice did not show (try {attempt + 1}/3)")
+                        p.keyboard.press("Escape")
+                        self.wait(800)
+                        continue
+                return self.download(lambda: wav.click(), dst, timeout=300000)
+            raise self.fail("Downloading the track from Flow Music (the WAV choice did not show)")
         except LabsError:
             raise
         except (PlaywrightError, PlaywrightTimeout) as ex:
