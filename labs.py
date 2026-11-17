@@ -762,7 +762,7 @@ class Session:
         try:
             more = p.get_by_role("button", name=f"More options for {title}", exact=True)
             more = more.first if more.count() else p.get_by_role("button", name=re.compile(r"^More options for ", re.I)).first
-            wav = p.get_by_text(re.compile(r"^WAV$", re.I)).filter(visible=True).first
+            wav = p.get_by_role("menuitem", name="WAV", exact=True).filter(visible=True).first
             for attempt in range(3):  # the Download sub-menu does not always open on hover: then click it, or reopen the menu
                 download = p.get_by_text(re.compile(r"^Download$", re.I)).filter(visible=True)
                 if not download.count():
@@ -780,7 +780,9 @@ class Session:
                         p.keyboard.press("Escape")
                         self.wait(800)
                         continue
-                return self.download(lambda: wav.click(), dst, timeout=300000)
+                # the sub-menu opens to the right of the menu: near the window's edge WAV is off-screen and a mouse
+                # click waits forever, so the click goes to the item itself
+                return self.download(lambda: wav.dispatch_event("click"), dst, timeout=300000)
             raise self.fail("Downloading the track from Flow Music (the WAV choice did not show)")
         except LabsError:
             raise
