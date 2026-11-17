@@ -814,6 +814,9 @@
               <label class="ed-field">Motion<select id="stMotion">
                 <option value="dynamic">Dynamic — camera cuts, punches on key words, light effects</option>
                 <option value="simple">Simple — one slow zoom per scene</option></select></label>
+              <label class="ed-field">Length<select id="stLength">
+                <option value="long">Over 1 minute — always at least 1:02 (the last scene holds on if the narration is shorter)</option>
+                <option value="short">Short — as long as the narration (aim for ~30 s)</option></select></label>
               <label class="ed-check" title="About half the scenes show real footage from Pixabay (free, commercial use) between the pictures of the character"><input type="checkbox" id="stStock" checked> Stock footage between the pictures (Pixabay)</label>
               <label class="ed-check"><input type="checkbox" id="stCaptions" checked> Captions — words light up as they are spoken</label>
               <label class="ed-check"><input type="checkbox" id="stRemoveMark" checked> Remove the corner mark of the AI pictures</label>
@@ -826,6 +829,15 @@
               <div class="ed-actions">
                 <button class="btn primary" id="stStart">3 · Render video</button>
                 <button class="btn danger hidden" id="stCancel">Cancel</button>
+              </div>
+              <div class="stq" id="stQueueBox" hidden>
+                <div class="stq-top">
+                  <span class="ed-title">Queue</span>
+                  <span class="muted st-hint" id="stQueueNote"></span>
+                  <button class="btn ghost sm" id="stQueuePost" hidden>Post all finished</button>
+                  <button class="btn danger sm" id="stQueueStop" hidden title="Stops the story in Chrome and the one rendering (what they made is kept); the waiting ones don't start">Stop queue</button>
+                </div>
+                <div class="stq-list" id="stQueue"></div>
               </div>
               <div class="ed-done" id="stDone" hidden>
                 <div class="ed-actions">

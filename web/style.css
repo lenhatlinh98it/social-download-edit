@@ -779,6 +779,25 @@ input[type="range"] { margin: 0; min-width: 0; }
 .st-plan-row { justify-content: space-between; align-items: center; }
 .st-plan-row .btn.sm { width: auto; flex: none; }
 .st-hint { font-size: 11.5px; line-height: 1.4; }
+.stq { display: flex; flex-direction: column; gap: 8px; }
+.stq-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.stq-top .ed-title { margin: 0; }
+.stq-top .st-hint { flex: 1; min-width: 0; }
+.stq-list { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+.stq-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 12px; background: rgba(0,0,0,.2);
+  border: 1px solid var(--stroke); min-width: 0; }
+.stq-row.done { border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.06); }
+.stq-row.failed { border-color: rgba(248,113,113,.4); }
+.stq-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.stq-title { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stq-chip { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--glass-strong); color: var(--muted); }
+.stq-row.chrome .stq-chip, .stq-row.rendering .stq-chip { color: #fff; background: var(--violet); }
+.stq-row.done .stq-chip { color: var(--ok); background: rgba(52,211,153,.12); }
+.stq-row.failed .stq-chip { color: var(--err); background: rgba(248,113,113,.12); }
+.stq-text { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stq-row.failed .stq-text { white-space: normal; color: var(--err); }
+.stq-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.stq-acts .btn.sm { width: auto; flex: 1 1 auto; }
 .st-scene { display: grid; grid-template-columns: 28px 1fr 1fr 150px 28px; gap: 8px; align-items: start; padding: 8px;
   border: 1px solid var(--stroke); border-radius: 10px; background: rgba(0,0,0,.12); }
 .st-scene textarea { min-height: 62px; font-size: 12px; }

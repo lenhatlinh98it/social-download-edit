@@ -541,7 +541,11 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
     W, H = int(opts.get("width") or 1080), int(opts.get("height") or 1920)
     scenes = project["scenes"]
     voice = os.path.join(project_dir, project["voice"])
-    total = audio_length(ffprobe, voice) + 0.6
+    spoken = audio_length(ffprobe, voice) + 0.6
+    total = max(spoken, float(opts.get("minLength") or 0))  # "over 1 minute": the last scene holds on, with the music
+    if total > spoken:
+        log(f"The narration is {spoken:.1f} s: the last scene holds {total - spoken:.1f} s longer to reach {total:.0f} s"
+            + (" - a longer script would look better" if total - spoken > 5 else ""))
     starts = scene_starts(scenes, words, total)
     durs = [b - a for a, b in zip(starts, starts[1:] + [total])]
     log(f"{len(scenes)} scenes over {total:.1f} s")

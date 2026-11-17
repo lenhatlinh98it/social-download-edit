@@ -3,7 +3,8 @@
    1. a main character (a sheet drawn in Google Flow), 2. the script split into scenes, 3. render
    (AI Studio voice, Flow pictures, corner mark removed, timed on the narration). */
 
-const st = { ready: false, chars: [], scenes: [], running: false, music: "none", musicFile: "", result: null };
+const st = { ready: false, chars: [], scenes: [], running: false, music: "none", musicFile: "", result: null,
+  queue: [], queueActive: false };  // running = drawing a character or planning; the render queue runs on its own
 
 function stOpts() {
   return {
@@ -11,7 +12,7 @@ function stOpts() {
     music: st.music, musicPrompt: $("#stMusicPrompt").value.trim(), musicFile: st.musicFile,
     captions: $("#stCaptions").checked, counter: $("#stCounter").checked, removeMark: $("#stRemoveMark").checked,
     hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
-    stock: $("#stStock").checked,
+    stock: $("#stStock").checked, length: $("#stLength").value,
   };
 }
 
@@ -70,19 +71,71 @@ function stReadScene(row) {
 
 function stRender() {
   const busy = st.running || state.busy;
+  const otherTask = state.busy && !st.queueActive;  // something else than the story queue holds the app
   $("#stStart").classList.toggle("hidden", st.running);
   $("#stCancel").classList.toggle("hidden", !st.running);
-  $("#stStart").disabled = busy || !st.scenes.length;
-  // a render that stopped keeps what it made (pictures, voice, music, the Flow project): this picks it up there
-  $("#stStart").textContent = st.stopped ? "3 · Continue render" : "3 · Render video";
-  $("#stStart").title = st.stopped ? "Keeps the pictures already made and continues with the rest" : "";
-  $("#stPlan").disabled = $("#stCharMake").disabled = $("#stCharFile").disabled = busy;
+  $("#stStart").disabled = st.running || otherTask || !st.scenes.length;
+  // while the queue works, Render adds this story behind the others (a story that stopped picks up where it stopped)
+  $("#stStart").textContent = st.queueActive ? "3 · Add to queue" : "3 · Render video";
+  $("#stStart").title = st.queueActive ? "Renders after the stories already in the queue" : "";
+  $("#stPlan").disabled = st.running || otherTask;  // planning uses Gemini only: allowed while the queue works
+  $("#stCharMake").disabled = $("#stCharFile").disabled = busy;
   $$("#stMusic button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.music));
   $("#stMusicPrompt").hidden = st.music !== "flow";
   $("#stMusicPick").hidden = st.music !== "file";
   $("#stMusicName").textContent = st.music === "file" ? (st.musicFile ? st.musicFile.split(/[\\/]/).pop() : "No file chosen") : "";
-  $("#stDone").hidden = st.running || !st.result;
+  $("#stDone").hidden = true;  // each finished story has its own buttons in the queue
 }
+
+const STQ_LABEL = { queued: "Waiting", chrome: "Voice, music & pictures", render: "Waiting to render", rendering: "Rendering",
+  done: "Done", failed: "Failed", stopped: "Stopped" };
+
+function stRenderQueue() {
+  const items = st.queue;
+  $("#stQueueBox").hidden = !items.length;
+  const count = (s) => items.filter((j) => j.state === s).length;
+  const parts = [[count("chrome"), "in Chrome"], [count("rendering"), "rendering"],
+    [count("queued") + count("render"), "waiting"], [count("done"), "done"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+  $("#stQueueNote").textContent = parts.join(" · ");
+  $("#stQueueStop").hidden = !st.queueActive;
+  $("#stQueuePost").hidden = count("done") < 2;
+  $("#stQueue").innerHTML = items.map((j) => {
+    const pct = typeof j.value === "number" ? Math.round(j.value * 100) : null;
+    const moving = ["chrome", "rendering"].includes(j.state);
+    const acts = [];
+    if (j.state === "done") {
+      acts.push(`<button class="btn primary sm" data-a="edit">Open in Editor</button>`,
+        `<button class="btn ghost sm" data-a="post">Post to TikTok</button>`, `<button class="btn ghost sm" data-a="show">Show file</button>`);
+    }
+    if (["failed", "stopped"].includes(j.state)) acts.push(`<button class="btn primary sm" data-a="retry" title="Keeps what it made and picks up where it stopped">Retry</button>`);
+    if (["queued", "done", "failed", "stopped"].includes(j.state)) acts.push(`<button class="btn ghost sm" data-a="rm">Remove</button>`);
+    return `<div class="stq-row ${j.state}" data-id="${j.id}">
+      <div class="stq-head"><span class="stq-title">${esc(j.title)}</span><span class="stq-chip">${STQ_LABEL[j.state] || j.state}</span></div>
+      ${moving || pct !== null ? `<div class="track${moving && pct === null ? " indeterminate" : ""}"><div class="fill" style="width:${pct ?? 0}%"></div></div>` : ""}
+      <div class="stq-text" title="${esc(j.error || j.text)}">${esc(j.error || j.text)}</div>
+      ${acts.length ? `<div class="stq-acts">${acts.join("")}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+$("#stQueue").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a]");
+  if (!b) return;
+  const id = Number(b.closest(".stq-row").dataset.id);
+  const j = st.queue.find((x) => x.id === id);
+  if (!j) return;
+  if (b.dataset.a === "edit") window.openQueue([{ file: j.path, title: j.title }]);
+  else if (b.dataset.a === "post") window.openPostManyDialog([{ file: j.path, caption: j.title }]);
+  else if (b.dataset.a === "show") api.reveal_file(j.path);
+  else if (b.dataset.a === "rm") await api.story_queue_remove(id);
+  else if (b.dataset.a === "retry") {
+    const res = await api.story_queue_retry(id);
+    if (!res.ok) toast("error", "Can't retry", res.error);
+  }
+});
+$("#stQueueStop").addEventListener("click", () => api.story_stop());
+$("#stQueuePost").addEventListener("click", () => window.openPostManyDialog(
+  st.queue.filter((j) => j.state === "done" && j.path).map((j) => ({ file: j.path, caption: j.title }))));
 
 async function stLoad() {
   const res = await api.story_state();
@@ -102,6 +155,7 @@ async function stLoad() {
     $("#stHires").checked = o.hires;
     $("#stMotion").value = o.motion || "dynamic";
     $("#stStock").checked = o.stock !== false;
+    $("#stLength").value = o.length || "long";
     st.profile = o.profile;
     st.ready = true;
   }
@@ -115,6 +169,9 @@ async function stLoad() {
     ? `Scenes: Gemini · ${res.gemini} key${res.gemini > 1 ? "s, the next one when a key runs out" : ""} (local model when all fail)`
     : "Scenes: local model (add a Gemini key in the Settings tab for better scenes)";
   stRenderChars();
+  const q = await api.story_queue_state();
+  if (q.ok) Object.assign(st, { queue: q.items, queueActive: q.active });
+  stRenderQueue();
   stRender();
 }
 
@@ -124,7 +181,6 @@ $("#stCharMake").addEventListener("click", async () => {
   const res = await api.story_make_character($("#stCharName").value, $("#stCharDesc").value, $("#stCharStyle").value, stOpts());
   if (!res.ok) return toast("error", "Can't draw the character", res.error);
   st.running = true;
-  st.renderRun = false;
   stStart("Drawing the character…");
 });
 $("#stCharFile").addEventListener("click", async () => {
@@ -142,8 +198,6 @@ $("#stPlan").addEventListener("click", async () => {
   const res = await api.story_plan($("#stScript").value, $("#stChar").value, $("#stCounter").checked);
   if (!res.ok) return toast("error", "Can't split the script", res.error);
   st.running = true;
-  st.renderRun = false;
-  st.stopped = false;
   stStart("Splitting the script into scenes…");
 });
 $("#stScenes").addEventListener("input", (e) => {
@@ -171,7 +225,7 @@ $("#stMusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();
   if (res.ok) { st.musicFile = res.path; stRender(); }
 });
-["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock"]
+["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock", "#stLength"]
   .forEach((id) => $(id).addEventListener("change", () => api.story_save(stOpts())));
 
 /* ---------- step 3: render ---------- */
@@ -187,10 +241,7 @@ $("#stStart").addEventListener("click", async () => {
   $$("#stScenes .st-scene").forEach(stReadScene);
   const res = await api.story_render($("#stTitle").value, $("#stChar").value, st.scenes, stOpts());
   if (!res.ok) return toast("error", "Can't render", res.error);
-  st.running = true;
-  st.renderRun = true;
-  stStart(st.stopped ? "Continuing…" : "Starting…");
-  st.stopped = false;
+  toast("success", st.queueActive ? "Added to the queue" : "Render started", $("#stTitle").value.trim() || "Story");
 });
 $("#stCancel").addEventListener("click", () => api.editor_cancel());
 $("#stEdit").addEventListener("click", () => st.result && window.openQueue([{ file: st.result.path, title: st.result.title }]));
@@ -233,19 +284,22 @@ Object.assign(handlers, {
   },
   stDone: (e) => {
     st.result = e;
-    stFinish(`Done · ${fmtDur(e.duration)} · ${e.name}`, true);
     toast("success", "Story video ready", e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
   },
+  stQueue: (e) => {
+    st.queue = e.items;
+    st.queueActive = e.active;
+    stRenderQueue();
+    stRender();
+  },
+  stPlanFailed: () => stFinish("Stopped — see the log", false),
 });
 
 /* a failed task ends with the generic "error" event, then "busy" */
 const busyBeforeSt = handlers.busy;
 handlers.busy = (e) => {
   busyBeforeSt(e);
-  if (!e.busy && st.running) {
-    st.stopped = st.renderRun;
-    stFinish(st.renderRun ? "Stopped — press Continue render to pick up where it stopped" : "Stopped — see the log", false);
-  }
+  if (!e.busy && st.running) stFinish("Stopped — see the log", false);
   stRender();
 };
 

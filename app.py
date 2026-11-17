@@ -74,7 +74,7 @@ LOG_EVENTS = {"list", "done", "editDone", "batchDone", "queueDone", "stripDone",
 TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_task": "editor", "_batch_task": "editor",
                 "_merge_task": "editor", "_strip_task": "editor", "_export_many_task": "editor",
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
-                "_story_character_task": "story", "_story_plan_task": "story", "_story_render_task": "story"}
+                "_story_character_task": "story", "_story_plan_task": "story"}
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
               **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
@@ -402,6 +402,14 @@ class Api:
         self._research_lock = threading.Lock()
         self._research_cancel = threading.Event()
         self._research_running = False
+        self._stq = []  # story queue: {id, title, slug, scenes, opts, state, text, value, path, error}
+        self._stq_lock = threading.Lock()
+        self._stq_render_lock = threading.Lock()
+        self._stq_cancel = threading.Event()
+        self._stq_worker = False
+        self._stq_renders = 0
+        self._stq_seq = 0
+        self._stq_last = 0.0
         self._license = {"ok": True} if OWNER else license.load(LICENSE_FILE)
 
     # ---------- plumbing ----------
@@ -2030,7 +2038,7 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True}
+                      "stock": True, "length": "long"}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2158,7 +2166,20 @@ class Api:
             return {"ok": False, "error": "Write the script first (the narration, word for word)."}
         if not slug:
             return {"ok": False, "error": "Choose or make the main character first (step 1)."}
-        if not self._run(self._story_plan_task, script.strip(), slug, bool(counter)):
+        args = (script.strip(), slug, bool(counter))
+        with self._stq_lock:
+            queue_busy = self._stq_worker or self._stq_renders > 0
+        if queue_busy:  # planning uses Gemini only, not Chrome: plan the next story while the queue works
+            def plan():
+                try:
+                    self._story_plan_task(*args)
+                except Exception as ex:  # noqa: BLE001
+                    self._log("error", "story", str(ex), traceback.format_exc())
+                    self._emit("error", message=str(ex))
+                    self._emit("stPlanFailed")
+            threading.Thread(target=plan, daemon=True).start()
+            return {"ok": True}
+        if not self._run(self._story_plan_task, *args):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
@@ -2189,7 +2210,7 @@ class Api:
             self._story_profile(opts)
         except RuntimeError as ex:
             return {"ok": False, "error": str(ex)}
-        if not self._run(self._story_render_task, title, slug, scenes, opts):
+        if not self._stq_add(title, slug, scenes, opts):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
@@ -2198,11 +2219,140 @@ class Api:
             webview.FileDialog.OPEN, file_types=("Audio files (*.mp3;*.m4a;*.aac;*.wav;*.ogg;*.flac)", "All files (*.*)"))
         return {"ok": True, "path": picked[0]} if picked else {"ok": False, "cancelled": True}
 
-    def _story_render_task(self, title, slug, scenes, opts):
+    # ---------- story queue: the Chrome steps run one story at a time, each story's render overlaps the next
+    # story's Chrome steps (renders also one at a time, so they don't fight over the CPU) ----------
+    def _stq_add(self, title, slug, scenes, opts):
+        with self._stq_lock:
+            if not self._stq_worker and not self._stq_renders:
+                with self._lock:
+                    if self._busy:
+                        return False
+                    self._busy = True  # other tasks that use Chrome (posting, drawing a character) wait for the queue
+                self._stq_cancel.clear()
+                self._emit("busy", busy=True)
+            self._stq_seq += 1
+            self._stq.append({"id": self._stq_seq, "title": title, "slug": slug, "scenes": scenes, "opts": opts,
+                              "state": "queued", "text": "Waiting…", "value": None, "path": "", "error": ""})
+            start = not self._stq_worker
+            self._stq_worker = True
+        self._stq_emit(force=True)
+        if start:
+            threading.Thread(target=self._stq_work, daemon=True).start()
+        return True
+
+    def _stq_emit(self, force=False):
+        now = time.monotonic()
+        if not force and now - self._stq_last < 0.3:
+            return
+        self._stq_last = now
+        with self._stq_lock:
+            items = [{k: j[k] for k in ("id", "title", "state", "text", "value", "path", "error")} for j in self._stq]
+            active = self._stq_worker or self._stq_renders > 0
+        self._emit("stQueue", items=items, active=active)
+
+    def _stq_job_logger(self, job):
+        def progress(text, value=None):
+            job["text"], job["value"] = text, value
+            self._stq_emit()
+
+        def log(message):
+            self._log("info", "story", f"{job['title']}: {message}")
+            self._emit("stLog", message=f"{job['title']}: {message}")
+        return progress, log
+
+    def _stq_failed(self, job, ex, stage):
+        stopped = self._stq_cancel.is_set() or isinstance(ex, (labs.Cancelled, story.Cancelled))
+        job["state"] = "stopped" if stopped else "failed"
+        job["value"] = None
+        job["text"] = f"Stopped during {stage}" if stopped else f"Failed during {stage}"
+        job["error"] = "" if stopped else str(ex)[:300]
+        if not stopped:
+            self._log("error", "story", f"{job['title']}: {ex}", traceback.format_exc())
+            self._emit("error", message=f"{job['title']}: {ex}")
+        self._stq_emit(force=True)
+
+    def _stq_work(self):
+        while True:
+            with self._stq_lock:
+                job = next((j for j in self._stq if j["state"] == "queued"), None)
+                if job is None or self._stq_cancel.is_set():
+                    for j in self._stq:
+                        if j["state"] == "queued":
+                            j.update(state="stopped", text="Not started (queue stopped)")
+                    self._stq_worker = False
+                    break
+                job["state"] = "chrome"
+            progress, log = self._stq_job_logger(job)
+            try:
+                ctx = self._story_prepare(job["title"], job["slug"], job["scenes"], job["opts"], progress, log,
+                                          self._stq_cancel.is_set)
+            except Exception as ex:  # noqa: BLE001 - this story stops, the next one goes on
+                self._stq_failed(job, ex, "the pictures / voice / music")
+                continue
+            with self._stq_lock:
+                job["state"], job["text"], job["value"] = "render", "Waiting to render…", None
+                self._stq_renders += 1
+            self._stq_emit(force=True)
+            threading.Thread(target=self._stq_render, args=(job, ctx, progress, log), daemon=True).start()
+        self._stq_idle()
+
+    def _stq_render(self, job, ctx, progress, log):
+        try:
+            with self._stq_render_lock:
+                job["state"] = "rendering"
+                res = self._story_finish(ctx, progress, log, self._stq_cancel.is_set)
+            job.update(state="done", text=f"Done · {res['duration']:.0f} s", value=1, path=res["path"])
+            self._emit("stDone", path=res["path"], name=os.path.basename(res["path"]), duration=res["duration"],
+                       folder=ctx["folder"], title=job["title"])
+        except Exception as ex:  # noqa: BLE001
+            self._stq_failed(job, ex, "the render")
+        finally:
+            with self._stq_lock:
+                self._stq_renders -= 1
+            self._stq_emit(force=True)
+            self._stq_idle()
+
+    def _stq_idle(self):
+        with self._stq_lock:
+            if self._stq_worker or self._stq_renders:
+                return
+        with self._lock:
+            self._busy = False
+        self._emit("busy", busy=False)
+        self._stq_emit(force=True)
+
+    def story_stop(self):
+        """Stop the story queue: the story in Chrome and the one rendering stop (their pictures are kept), the waiting
+        ones are not started."""
+        self._stq_cancel.set()
+        return {"ok": True}
+
+    def story_queue_remove(self, job_id):
+        with self._stq_lock:
+            self._stq = [j for j in self._stq if not (j["id"] == job_id and j["state"] in ("queued", "done", "failed", "stopped"))]
+        self._stq_emit(force=True)
+        return {"ok": True}
+
+    def story_queue_retry(self, job_id):
+        """Run a stopped / failed story again (what it already made is kept, it picks up where it stopped)."""
+        with self._stq_lock:
+            job = next((j for j in self._stq if j["id"] == job_id and j["state"] in ("failed", "stopped")), None)
+            if job:
+                self._stq.remove(job)
+        if not job:
+            return {"ok": False, "error": "This story is not stopped."}
+        if not self._stq_add(job["title"], job["slug"], job["scenes"], job["opts"]):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def story_queue_state(self):
+        with self._stq_lock:
+            items = [{k: j[k] for k in ("id", "title", "state", "text", "value", "path", "error")} for j in self._stq]
+            return {"ok": True, "items": items, "active": self._stq_worker or self._stq_renders > 0}
+
+    def _story_prepare(self, title, slug, scenes, opts, progress, log, cancel):
+        """The Chrome part of a story (voice, music, pictures) plus the pictures' clean-up and the stock footage."""
         ffmpeg, ffprobe = self._tools()
-        self._edit_cancel.clear()
-        cancel = self._edit_cancel.is_set
-        progress, log = self._story_logger(title)
         root, profile = self._story_profile(opts)
         char_dir, char = self._story_character(slug)
         sheet = os.path.join(char_dir, char["sheet"])
@@ -2241,7 +2391,8 @@ class Api:
                                                   or old.get("musicPrompt") != opts["musicPrompt"])
         project = {"title": title, "character": slug, "narration": narration, "voice": "voice.wav", "voiceName": opts["voice"],
                    "music": music, "musicPrompt": opts["musicPrompt"], "flowProject": old.get("flowProject"),
-                   "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22, "motion": opts["motion"]},
+                   "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22, "motion": opts["motion"],
+                               "minLength": 62 if opts["length"] == "long" else 0},
                    "scenes": scenes}
 
         def save():
@@ -2298,8 +2449,14 @@ class Api:
         save()
         if opts.get("stock") and pixabay_key():
             self._story_stock(folder, scenes, old, pixabay_key(), progress, log, save)
+        return {"title": title, "folder": folder, "voice": voice, "opts": opts}
+
+    def _story_finish(self, ctx, progress, log, cancel):
+        """The local part of a story: time the scenes on the narration (Whisper) and render the video."""
+        ffmpeg, ffprobe = self._tools()
+        title, folder, opts = ctx["title"], ctx["folder"], ctx["opts"]
         progress("Timing the scenes on the narration…", 0.74)
-        segs, _ = smartcut.transcribe(voice, "small", os.path.join(facebook.DATA_DIR, "models"), None,
+        segs, _ = smartcut.transcribe(ctx["voice"], "small", os.path.join(facebook.DATA_DIR, "models"), None,
                                       lambda _v: None, cancel, log)
         words = [(w["start"], w["end"], w["word"]) for seg in segs for w in seg["words"]]
         dst = editor.unique_output(folder, safe_name(title, fallback="Story", limit=100))
@@ -2311,9 +2468,9 @@ class Api:
                 log(f"Face model unavailable ({ex}) - close shots aim at the upper middle")
         res = story.render(ffmpeg, ffprobe, folder, words, dst, lambda v: progress("Rendering…", 0.76 + 0.24 * v), cancel, log,
                            yunet)
-        self._emit("stDone", path=dst, name=os.path.basename(dst), duration=res["duration"], folder=folder, title=title)
         self._log("success", "story", f"{title}: {res['duration']:.0f} s video made", dst)
         self._notify("Story video finished", f"{title} ({res['duration']:.0f} s)")
+        return {"path": dst, "duration": res["duration"]}
 
     def _story_stock(self, folder, scenes, old, key, progress, log, save):
         """Real footage (Pixabay) for about half the scenes, between the pictures of the character. Gemini picks the
