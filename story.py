@@ -591,7 +591,8 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
             vol = float(opts.get("musicVolume", 0.22))
             graph += [f"[{3 if dyn else 2}:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
                       f"afade=t=out:st={max(total - 1.2, 0):.3f}:d=1.2[mus]",
-                      "[mus][key]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]"]
+                      "[key]apad[keyp]",  # the ducking ends with its shortest input: pad the voice so the music
+                      "[mus][keyp]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]"]  # plays on
             mix.append("[duck]")
         else:
             graph.append("[key]anullsink")
