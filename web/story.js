@@ -71,15 +71,13 @@ function stReadScene(row) {
 
 function stRender() {
   const busy = st.running || state.busy;
-  const otherTask = state.busy && !st.queueActive;  // something else than the story queue holds the app
   $("#stStart").classList.toggle("hidden", st.running);
   $("#stCancel").classList.toggle("hidden", !st.running);
-  $("#stStart").disabled = st.running || otherTask || !st.scenes.length;
+  $("#stStart").disabled = st.running || !st.scenes.length;  // the queue runs beside other tasks
   // while the queue works, Render adds this story behind the others (a story that stopped picks up where it stopped)
   $("#stStart").textContent = st.queueActive ? "3 · Add to queue" : "3 · Render video";
   $("#stStart").title = st.queueActive ? "Renders after the stories already in the queue" : "";
-  $("#stPlan").disabled = st.running || otherTask;  // planning uses Gemini only: allowed while the queue works
-  $("#stCharMake").disabled = $("#stCharFile").disabled = busy;
+  $("#stPlan").disabled = $("#stCharMake").disabled = $("#stCharFile").disabled = busy;
   $$("#stMusic button").forEach((b) => b.classList.toggle("on", b.dataset.v === st.music));
   $("#stMusicPrompt").hidden = st.music !== "flow";
   $("#stMusicPick").hidden = st.music !== "file";
@@ -292,7 +290,6 @@ Object.assign(handlers, {
     stRenderQueue();
     stRender();
   },
-  stPlanFailed: () => stFinish("Stopped — see the log", false),
 });
 
 /* a failed task ends with the generic "error" event, then "busy" */

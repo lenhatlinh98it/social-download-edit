@@ -75,6 +75,8 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_merge_task": "editor", "_strip_task": "editor", "_export_many_task": "editor",
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story"}
+# tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
+CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task"}
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
               **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
@@ -405,6 +407,7 @@ class Api:
         self._stq = []  # story queue: {id, title, slug, scenes, opts, state, text, value, path, error}
         self._stq_lock = threading.Lock()
         self._stq_render_lock = threading.Lock()
+        self._chrome_lock = threading.Lock()  # Chrome Portable: one task at a time (story queue, posting, character)
         self._stq_cancel = threading.Event()
         self._stq_worker = False
         self._stq_renders = 0
@@ -434,12 +437,18 @@ class Api:
         self._emit("busy", busy=True)
 
         def wrapper():
+            chrome = target.__name__ in CHROME_TASKS
             try:
+                if chrome and not self._chrome_lock.acquire(blocking=False):
+                    self._emit("status", text="Waiting for the story queue to finish with Chrome…", progress=None)
+                    self._chrome_lock.acquire()
                 target(*args)
             except Exception as ex:  # noqa: BLE001 - surface any error to the UI
                 self._log("error", TASK_SOURCES.get(target.__name__, "app"), str(ex), traceback.format_exc())
                 self._emit("error", message=str(ex))
             finally:
+                if chrome:
+                    self._chrome_lock.release()
                 with self._lock:
                     self._busy = False
                 self._emit("busy", busy=False)
@@ -2167,18 +2176,6 @@ class Api:
         if not slug:
             return {"ok": False, "error": "Choose or make the main character first (step 1)."}
         args = (script.strip(), slug, bool(counter))
-        with self._stq_lock:
-            queue_busy = self._stq_worker or self._stq_renders > 0
-        if queue_busy:  # planning uses Gemini only, not Chrome: plan the next story while the queue works
-            def plan():
-                try:
-                    self._story_plan_task(*args)
-                except Exception as ex:  # noqa: BLE001
-                    self._log("error", "story", str(ex), traceback.format_exc())
-                    self._emit("error", message=str(ex))
-                    self._emit("stPlanFailed")
-            threading.Thread(target=plan, daemon=True).start()
-            return {"ok": True}
         if not self._run(self._story_plan_task, *args):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
@@ -2223,13 +2220,8 @@ class Api:
     # story's Chrome steps (renders also one at a time, so they don't fight over the CPU) ----------
     def _stq_add(self, title, slug, scenes, opts):
         with self._stq_lock:
-            if not self._stq_worker and not self._stq_renders:
-                with self._lock:
-                    if self._busy:
-                        return False
-                    self._busy = True  # other tasks that use Chrome (posting, drawing a character) wait for the queue
+            if not self._stq_worker and not self._stq_renders:  # the queue does not hold the app: other tasks go on
                 self._stq_cancel.clear()
-                self._emit("busy", busy=True)
             self._stq_seq += 1
             self._stq.append({"id": self._stq_seq, "title": title, "slug": slug, "scenes": scenes, "opts": opts,
                               "state": "queued", "text": "Waiting…", "value": None, "path": "", "error": ""})
@@ -2284,8 +2276,14 @@ class Api:
                 job["state"] = "chrome"
             progress, log = self._stq_job_logger(job)
             try:
-                ctx = self._story_prepare(job["title"], job["slug"], job["scenes"], job["opts"], progress, log,
-                                          self._stq_cancel.is_set)
+                if not self._chrome_lock.acquire(blocking=False):
+                    progress("Waiting for Chrome (another task is using it)…")
+                    self._chrome_lock.acquire()
+                try:
+                    ctx = self._story_prepare(job["title"], job["slug"], job["scenes"], job["opts"], progress, log,
+                                              self._stq_cancel.is_set)
+                finally:
+                    self._chrome_lock.release()
             except Exception as ex:  # noqa: BLE001 - this story stops, the next one goes on
                 self._stq_failed(job, ex, "the pictures / voice / music")
                 continue
@@ -2316,9 +2314,6 @@ class Api:
         with self._stq_lock:
             if self._stq_worker or self._stq_renders:
                 return
-        with self._lock:
-            self._busy = False
-        self._emit("busy", busy=False)
         self._stq_emit(force=True)
 
     def story_stop(self):
