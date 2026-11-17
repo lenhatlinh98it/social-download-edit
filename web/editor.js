@@ -30,6 +30,7 @@ const ed = {
   music: null, // {path, name, duration, url, volume, offset, loop}
   texts: [], // see defaultText(); drawn over the images
   images: [], // {path, name, url, size, opacity, x, y}, bottom to top
+  append: [], // clips joined at the end on export: {path, name, duration}
   textSel: 0, // the text / image the side panel edits
   imageSel: 0,
   start: 0,
@@ -46,7 +47,7 @@ const RATIOS = { "9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1, "4:5": 4 / 5, "4:3": 
 const MIN_CROP = 32;
 const POS_STEPS = [0.03, 0.5, 0.97];
 const HIST_KEYS = ["rotate", "flipH", "flipV", "ratio", "crop", "zoom", "panX", "panY", "bg", "bgColor", "zoomAnimate",
-  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "start", "end"];
+  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "start", "end", "append"];
 let fontList = [];
 const fontFamilies = {}; // font file path -> loaded CSS family
 let defaultFontPath = "";
@@ -436,6 +437,7 @@ function kick() {
 
 /* ---------- side panel ---------- */
 function syncPanel() {
+  renderAppend();
   $$("#ratioChips button").forEach((b) => b.classList.toggle("on", b.dataset.r === ed.ratio));
   $$("#bgChips button").forEach((b) => b.classList.toggle("on", b.dataset.bg === ed.bg));
   $("#flipH").classList.toggle("on", ed.flipH);
@@ -547,7 +549,7 @@ function resetEdits() {
   Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
     bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
     fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], textSel: 0, imageSel: 0, start: 0,
-    end: ed.info ? ed.info.duration : 0 });
+    end: ed.info ? ed.info.duration : 0, append: [] });
   musicEl.pause();
   musicEl.removeAttribute("src");
   if (ed.info) fitCrop(ratioValue());
@@ -741,6 +743,41 @@ $("#musicVol").addEventListener("input", (e) => { ed.music.volume = Number(e.tar
 $("#musicOffset").addEventListener("input", (e) => { ed.music.offset = Number(e.target.value); syncPanel(); syncMusic(true); });
 $("#musicLoop").addEventListener("change", (e) => { ed.music.loop = e.target.checked; syncPanel(); syncMusic(true); });
 $("#edReset").addEventListener("click", resetEdits);
+
+/* clips joined at the end on export (this video's own list): its frame first, then the clips, then the overlays */
+function renderAppend() {
+  const mmss = (t) => `${Math.floor((t || 0) / 60)}:${String(Math.round((t || 0) % 60)).padStart(2, "0")}`;
+  const list = ed.append || [];
+  const total = list.reduce((a, c) => a + (c.duration || 0), 0);
+  $("#appendVal").textContent = list.length ? `+${mmss(total)}` : "";
+  $("#appendList").innerHTML = list.map((c, i) => `<div class="append-row" title="${esc(c.path)}">
+      <span class="append-name">${i + 1}. ${esc(c.name)}</span><span class="mono">${mmss(c.duration)}</span>
+      <button class="icon-btn" data-up="${i}" title="Move up"${i ? "" : " disabled"}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+      <button class="icon-btn" data-rm="${i}" title="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>`).join("");
+}
+$("#appendAdd").addEventListener("click", async () => {
+  if (!ed.loaded) return;
+  const items = await api.editor_probe_many();
+  const bad = items.filter((it) => !it.ok);
+  if (bad.length) toast("error", `Can't use ${bad.length} file(s)`, bad.map((b) => b.name).join(", "));
+  const ok = items.filter((it) => it.ok).map((it) => ({ path: it.path, name: it.name, duration: it.duration }));
+  if (!ok.length) return;
+  ed.append = [...(ed.append || []), ...ok];
+  syncPanel();
+});
+$("#appendList").addEventListener("click", (e) => {
+  const up = e.target.closest("button[data-up]");
+  const rm = e.target.closest("button[data-rm]");
+  const list = [...(ed.append || [])];
+  if (rm) list.splice(Number(rm.dataset.rm), 1);
+  else if (up && Number(up.dataset.up) > 0) {
+    const i = Number(up.dataset.up);
+    [list[i - 1], list[i]] = [list[i], list[i - 1]];
+  } else return;
+  ed.append = list;
+  syncPanel();
+});
 
 /* ---------- crop box drag / resize ---------- */
 $("#cropBox").addEventListener("pointerdown", (e) => {
@@ -1107,7 +1144,7 @@ function defaultSnapshot(item) {
   return withItem({ ...item, snap: null }, () => {
     Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
       bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
-      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], start: 0, end: item.info.duration });
+      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], start: 0, end: item.info.duration, append: [] });
     fitCrop(ratioValue());
     return snapshot();
   });
@@ -1182,7 +1219,7 @@ $("#eqApplyAll").addEventListener("click", async () => {
       music: keep.music ? { ...keep.music } : null,
       texts: ed.texts.map((t) => ({ ...t })),
       images: keep.images.map((g) => ({ ...g })),
-      start: own.start, end: own.end,
+      start: own.start, end: own.end, append: own.append || [], // the clips to join stay this video's own
     };
     item.base = item.base || defaultSnapshot(item);
     item.snap = JSON.stringify(Object.fromEntries(HIST_KEYS.map((k) => [k, st[k]])));
@@ -1240,6 +1277,7 @@ function editSpec() {
     texts: textsSpec(),
     images: ed.images.map((g) => ({ path: g.path, size: g.size, opacity: g.opacity, x: g.x, y: g.y })),
     start: ed.start, end: ed.end,
+    append: (ed.append || []).map((c) => c.path),
     stripMetadata: $("#edStrip").checked,
   };
 }

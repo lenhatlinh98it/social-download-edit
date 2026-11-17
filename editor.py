@@ -451,6 +451,33 @@ def export(ffmpeg, src, dst, info, spec, on_progress=None, should_cancel=None):
     return {"path": dst, "encoder": label, "width": ow, "height": oh}
 
 
+FRAME_KEYS = ("rotate", "flipH", "flipV", "crop", "zoom", "panX", "panY", "zoomAnimate", "zoomEnd", "zoomEase",
+              "background", "start", "end")  # what is set on the video's own picture
+
+
+def export_with_clips(ffmpeg, ffprobe, src, dst, info, spec, on_progress=None, should_cancel=None):
+    """export(), plus the clips in spec["append"] joined at the end:
+    1. the video's own frame (trim, rotate, crop, zoom, background) - set on its own picture,
+    2. the clips are fitted into that frame (blurred background) and joined after it,
+    3. color, texts, logo, music, speed, volume and fades go over the whole joined video."""
+    clips = [c for c in spec.get("append") or [] if c and os.path.isfile(c)]
+    if not clips:
+        return export(ffmpeg, src, dst, info, spec, on_progress, should_cancel)
+    step = lambda a, b: (lambda f: on_progress and on_progress(a + (b - a) * f))  # noqa: E731
+    workdir = tempfile.mkdtemp(prefix="grabber-join-")
+    try:
+        framed = os.path.join(workdir, "framed.mp4")
+        export(ffmpeg, src, framed, info, {**{k: spec[k] for k in FRAME_KEYS if k in spec}, "stripMetadata": True},
+               step(0, 0.3), should_cancel)
+        joined = os.path.join(workdir, "joined.mp4")
+        merge(ffmpeg, [framed, *clips], [probe(ffprobe, p) for p in (framed, *clips)], joined,
+              {"size": "first", "fit": "blur", "transition": 0, "stripMetadata": True}, step(0.3, 0.55), should_cancel)
+        rest = {k: v for k, v in spec.items() if k not in FRAME_KEYS and k != "append"}
+        return export(ffmpeg, joined, dst, probe(ffprobe, joined), rest, step(0.55, 1), should_cancel)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 # ---------- presets (an edit saved independently of one video) ----------
 RATIO_VALUES = {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0, "4:5": 4 / 5, "4:3": 4 / 3, "3:4": 3 / 4}
 PRESET_KEYS = ("rotate", "flipH", "flipV", "zoom", "panX", "panY", "zoomAnimate", "zoomEnd", "zoomEase", "background",

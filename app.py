@@ -2434,7 +2434,8 @@ class Api:
             try:
                 info = editor.probe(ffprobe, path)
                 dst = editor.unique_output(os.path.dirname(path), safe_name((job.get("outName") or "").strip(), fallback="edited"))
-                res = editor.export(ffmpeg, path, dst, info, job["spec"], progress, self._edit_cancel.is_set)
+                res = editor.export_with_clips(ffmpeg, ffprobe, path, dst, info, job["spec"], progress,
+                                               self._edit_cancel.is_set)
                 done += 1
                 self._emit("queueItem", index=idx, state="done", pct=100, output=res["path"], name=os.path.basename(res["path"]))
             except editor.Cancelled:
@@ -2462,7 +2463,7 @@ class Api:
                 self._emit("editProgress", value=frac, text=f"Exporting… {round(frac * 100)}%")
 
         try:
-            res = editor.export(ffmpeg, path, dst, info, spec, progress, self._edit_cancel.is_set)
+            res = editor.export_with_clips(ffmpeg, ffprobe, path, dst, info, spec, progress, self._edit_cancel.is_set)
         except editor.Cancelled:
             self._emit("editCancelled")
             return
