@@ -172,18 +172,24 @@ def _schedule_picker(page, when):
     day.first.click()
     page.wait_for_timeout(500)
 
-    page.click('[aria-label="Select time"]')
-    for label in (f"Hours {when.hour:02d}", f"Minutes {when.minute:02d}"):
-        option = page.locator(f'[aria-label="{label}"]')
-        if not option.count() or option.first.get_attribute("data-disabled") == "true":
-            raise PostError(f"TikTok does not allow {when:%H:%M} on that day — pick a later time.")
-        option.first.click()
-        page.wait_for_timeout(300)
-    page.keyboard.press("Escape")
-    page.wait_for_timeout(300)
-    shown = page.inner_text('[aria-label="Select time"] .Picker__value').strip()
-    if shown != f"{when:%H:%M}":
-        raise PostError(f"Could not set the schedule time (TikTok shows {shown}).")
+    shown = ""
+    for _attempt in range(3):  # the hour list may still be scrolling when clicked: check, and pick again if it slipped
+        page.click('[aria-label="Select time"]')
+        page.wait_for_timeout(400)
+        for label in (f"Hours {when.hour:02d}", f"Minutes {when.minute:02d}"):
+            option = page.locator(f'[aria-label="{label}"]')
+            if not option.count() or option.first.get_attribute("data-disabled") == "true":
+                raise PostError(f"TikTok does not allow {when:%H:%M} on that day — pick a later time.")
+            option.first.evaluate("e => e.scrollIntoView({block: 'center'})")
+            page.wait_for_timeout(500)  # let the list stop moving before the click
+            option.first.click()
+            page.wait_for_timeout(400)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+        shown = page.inner_text('[aria-label="Select time"] .Picker__value').strip()
+        if shown == f"{when:%H:%M}":
+            return
+    raise PostError(f"Could not set the schedule time (TikTok shows {shown}).")
 
 
 def _schedule_inputs(page, when):

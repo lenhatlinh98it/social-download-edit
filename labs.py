@@ -662,9 +662,26 @@ class Session:
                     self._type_into(st, style)
                     p.keyboard.press("Escape")
             self._type_into(box.first, text)
-            p.get_by_role("button", name=re.compile(r"^Run\b", re.I)).last.click()
+            try:
+                p.get_by_role("button", name=re.compile(r"^Run\b", re.I)).last.click(timeout=10000)
+            except PlaywrightTimeout:
+                # something covered the Run button for a moment (a notice, a promo): close it, keep a screenshot
+                # for a later fix, and run with the button's own shortcut instead
+                shot = self.snap("ai-studio-run")
+                self.log("AI Studio: the Run button did not take the click - running with Ctrl+Enter"
+                         + (f" | Screenshot: {shot}" if shot else ""))
+                self.dismiss_intros()
+                box.first.click()
+                p.keyboard.press("Control+Enter")
             dl = self.icon_button("download").or_(p.get_by_role("button", name=re.compile(r"download", re.I))).last
             dl.wait_for(timeout=300000)
+            # the player bar (with its download button) shows as soon as the speech starts: wait until it is ready
+            p.wait_for_function("b => !b.disabled && b.getAttribute('aria-disabled') !== 'true'",
+                                arg=dl.element_handle(), timeout=300000)
+            stop = p.get_by_role("button", name=re.compile(r"(^|\s)Stop$", re.I))
+            end = time.time() + 300
+            while stop.count() and stop.first.is_visible() and time.time() < end:  # still generating
+                self.wait(1000)
             self.wait(1500)
             pause = self.icon_button("pause")
             if pause.count():
