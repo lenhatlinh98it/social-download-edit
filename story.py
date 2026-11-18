@@ -311,8 +311,85 @@ class Clip:
             self.cap = None
 
 
+class Anim:
+    """A scene picture that blinks (and talks): Flow edits of the same picture (eyes closed, mouth half open, mouth
+    open) pasted over it only where they differ, so the rest stays the original. The mouth follows the narration's
+    loudness (`env`: 0..1 per frame of the whole video), the blinks come every 2-4.5 s."""
+
+    def __init__(self, base, eyes, mouths, start, env, spot=None, seed=0):
+        import random
+        self.base8, self.base = base, base.astype(np.float32)
+        self.eyes = _anim_patch(self.base, eyes, spot) if eyes is not None else None
+        self.mouths = [_anim_patch(self.base, m, spot) for m in mouths]
+        self.start, self.env = start, env
+        rng, self.blinks = random.Random(seed), []
+        t = rng.uniform(0.5, 1.5)
+        while t < 120:
+            self.blinks.append(t)
+            t += rng.uniform(2.0, 4.5)
+        self.prev = 0
+
+    def at(self, lt):
+        img = self.base
+        if self.mouths:
+            k = min(len(self.env) - 1, max(0, int((self.start + lt) * FPS)))
+            v = self.env[k]
+            state = 2 if v > 0.62 else 1 if v > 0.22 else 0
+            if state == self.prev and state and k % 4 == 3:  # speech never holds one shape for long
+                state = 1 if state == 2 else 2 if v > 0.4 else 0
+            self.prev = state
+            if state:
+                mi, mm = self.mouths[min(state, len(self.mouths)) - 1]
+                img = img * (1 - mm) + mi * mm
+        if self.eyes is not None and any(b <= lt < b + 0.13 for b in self.blinks):
+            ei, em = self.eyes
+            img = img * (1 - em) + ei * em
+        return self.base8 if img is self.base else np.clip(img, 0, 255).astype(np.uint8)
+
+
+def _anim_patch(base, edit, spot=None):
+    """The edit lined up on the base and a soft mask of where it really differs (both eyes, the mouth) - only around
+    the face (`spot`, from face_spot) when one was found: Flow sometimes redraws other parts a little too."""
+    bh, bw = base.shape[:2]
+    img = cv2.resize(edit, (bw, bh)).astype(np.float32)
+    g1 = cv2.cvtColor(base.astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g2 = cv2.cvtColor(img.astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    (dx, dy), _ = cv2.phaseCorrelate(g1, g2)
+    img = cv2.warpAffine(img, np.float32([[1, 0, -dx], [0, 1, -dy]]), (bw, bh), borderMode=cv2.BORDER_REFLECT)
+    sig = 30 * bw / 1536  # Flow may relight the whole edit a little: bring its broad light back to the base's
+    img = np.clip(img * (cv2.GaussianBlur(base, (0, 0), sig) + 8) / (cv2.GaussianBlur(img, (0, 0), sig) + 8), 0, 255)
+    d = cv2.GaussianBlur(np.abs(img - base).max(axis=2), (0, 0), 6 * bw / 1536)
+    if spot and spot != NO_FACE:
+        fx, fy, fh = spot
+        r = fh * bh * 0.9
+        keep = np.zeros_like(d)
+        cv2.ellipse(keep, (int(fx * bw), int(fy * bh)), (int(r * 0.85), int(r)), 0, 0, 360, 1, -1)
+        d *= keep
+    m = cv2.morphologyEx((d > 22).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((25, 25), np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(m)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    mask = np.zeros((bh, bw), np.float32)
+    pad = int(40 * bw / 1536)
+    for k in [1 + i for i, a in enumerate(areas) if a > 0.2 * areas.max()] if len(areas) else []:
+        x, y, w, h = stats[k, :4]
+        cv2.ellipse(mask, (int(x + w / 2), int(y + h / 2)), (int(w / 2 + pad), int(h / 2 + pad)), 0, 0, 360, 1, -1)
+    return img, cv2.GaussianBlur(mask, (0, 0), 18 * bw / 1536)[..., None]
+
+
+def voice_envelope(path):
+    """The narration's loudness per video frame, 0..1 (1 = its loud parts)."""
+    import wave
+    with wave.open(path) as wf:
+        sr, ch, n, sw = wf.getframerate(), wf.getnchannels(), wf.getnframes(), wf.getsampwidth()
+        a = np.frombuffer(wf.readframes(n), {2: np.int16, 4: np.int32}.get(sw, np.int16)).astype(np.float32)
+    a = a.reshape(-1, ch).mean(axis=1)
+    step = sr / FPS
+    rms = np.array([np.sqrt(np.mean(a[int(i * step):int((i + 1) * step)] ** 2) + 1e-9) for i in range(int(len(a) / step))])
+    return rms / (np.percentile(rms, 95) + 1e-9)
+
+
 def _picture(src, lt):
-    return src.at(lt) if isinstance(src, Clip) else src
+    return src.at(lt) if isinstance(src, (Clip, Anim)) else src
 
 
 class Dynamic:
@@ -562,6 +639,18 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
                 local = os.path.join(workdir, f"stock{i:03d}.mp4")  # OpenCV cannot open every unicode path
                 shutil.copyfile(clip, local)
                 srcs[i] = Clip(local, durs[i])
+        env = None
+        for i, s in enumerate(scenes):  # a face that blinks / talks: Flow edits of the scene's picture
+            a = s.get("anim") or {}
+            if (a.get("eyes") or a.get("mouths")) and not isinstance(srcs[i], Clip):
+                if a.get("mouths") and env is None:
+                    env = voice_envelope(voice)
+                eyes = read_image(os.path.join(project_dir, a["eyes"])) if a.get("eyes") else None
+                mouths = [read_image(os.path.join(project_dir, m)) for m in a.get("mouths") or []]
+                srcs[i] = Anim(imgs[i], eyes, mouths, starts[i], env if env is not None else np.zeros(1),
+                               face_spot(imgs[i], yunet), seed=i)
+        if any(isinstance(x, Anim) for x in srcs):
+            log(f"{sum(1 for x in srcs if isinstance(x, Anim))} scenes blink or talk")
         if any(isinstance(x, Clip) for x in srcs):
             log(f"{sum(1 for x in srcs if isinstance(x, Clip))} of {len(scenes)} scenes use stock footage")
         dyn = None

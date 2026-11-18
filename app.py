@@ -2047,7 +2047,7 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True, "length": "long"}
+                      "stock": True, "length": "long", "animate": False}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2444,7 +2444,82 @@ class Api:
         save()
         if opts.get("stock") and pixabay_key():
             self._story_stock(folder, scenes, old, pixabay_key(), progress, log, save)
+        if opts.get("animate"):
+            self._story_anim(folder, scenes, root, profile, opts, progress, log, cancel, save)
         return {"title": title, "folder": folder, "voice": voice, "opts": opts}
+
+    ANIM_MAX = 6  # scenes with a face that blinks (the biggest faces); a face this big or more also talks
+    ANIM_TALK = 0.25
+    ANIM_KEEP = ("Edit the reference picture. Keep everything exactly the same: the same drawing style, line art, "
+                 "framing, pose, head position, colors, lighting, clothes and background. Change only this: ")
+    ANIM_EDITS = {"eyes": "the main character's eyes are fully closed, relaxed eyelids, as in the middle of a blink.",
+                  "mouth1": "the main character's mouth is slightly open as if saying a word, a small dark gap between "
+                            "the lips.",
+                  "mouth2": "the main character's mouth is open wide as if speaking loudly, a little of the teeth "
+                            "showing."}
+
+    def _story_anim(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
+        """Faces that blink (and talk): Flow edits of the pictures with the biggest faces - eyes closed, and for a
+        close face the mouth half open and open. The render pastes them only where they differ. Never stops the
+        story: a scene whose edits fail just stays still."""
+        try:
+            yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
+        except OSError as ex:
+            log(f"Faces: no face model ({ex}) - no blinking")
+            return
+        found = []
+        for i, s in enumerate(scenes):
+            s.pop("anim", None)
+            if s.get("stock"):
+                continue
+            img = story.read_image(os.path.join(folder, s["original"]))
+            spot = story.face_spot(img, yunet) if img is not None else story.NO_FACE
+            if spot != story.NO_FACE and spot[2] >= 0.06:
+                found.append((float(spot[2]), i))
+        picked = sorted(found, reverse=True)[:self.ANIM_MAX]
+        if not picked:
+            log("Faces: no scene has a face big enough to blink")
+            save()
+            return
+        os.makedirs(os.path.join(folder, "images", "anim"), exist_ok=True)
+        shots = os.path.join(facebook.DATA_DIR, "story_shots")
+        for k, (h, i) in enumerate(sorted(picked, key=lambda p: p[1])):
+            s = scenes[i]
+            src = os.path.join(folder, s["original"])
+            name = os.path.splitext(os.path.basename(s["original"]))[0]
+            kinds = ["eyes"] + (["mouth1", "mouth2"] if h >= self.ANIM_TALK else [])
+            files = {kind: os.path.join("images", "anim", f"{name}_{kind}.jpg") for kind in kinds}
+
+            def fresh(rel):  # made from this very picture (a picture drawn again needs new edits)
+                p = os.path.join(folder, rel)
+                return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
+            jobs = [(self.ANIM_KEEP + self.ANIM_EDITS[kind], os.path.join(folder, files[kind]))
+                    for kind in kinds if not fresh(files[kind])]
+            progress(f"Faces that blink: scene {i + 1} ({k + 1}/{len(picked)})…", None)
+            for attempt in range(3):
+                if not jobs or cancel():
+                    break
+                try:
+                    with labs.Session(root, profile, shots, log, cancel) as sess:
+                        sess.flow_pictures(jobs, [src], None, hires=opts.get("hires", True))
+                    break
+                except labs.LabsError as ex:
+                    if "unusual activity" not in str(ex) or attempt == 2:
+                        log(f"Faces: scene {i + 1} stays still ({str(ex)[:120]})")
+                        break
+                    log("Flow reports unusual activity - waiting a minute, then trying again")
+                    for _ in range(65):  # the user's experience: it lets pictures through again after a minute
+                        if cancel():
+                            break
+                        time.sleep(1)
+                jobs = [j for j in jobs if not os.path.isfile(j[1])]
+            if fresh(files["eyes"]):
+                s["anim"] = {"eyes": files["eyes"]}
+                if all(fresh(files.get(m, "")) for m in ("mouth1", "mouth2")) and "mouth1" in files:
+                    s["anim"]["mouths"] = [files["mouth1"], files["mouth2"]]
+            save()
+        log(f"Faces: {sum(1 for s in scenes if s.get('anim'))} scene(s) blink, "
+            f"{sum(1 for s in scenes if (s.get('anim') or {}).get('mouths'))} talk")
 
     def _story_finish(self, ctx, progress, log, cancel):
         """The local part of a story: time the scenes on the narration (Whisper) and render the video."""
