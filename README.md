@@ -9,9 +9,9 @@ Requires **Windows 10/11 (64-bit)** and an internet connection.
 ## What it does
 
 - **Download** — paste a channel / page / profile link, see every video with views, length and how long ago it was posted, pick and download.
-- **Edit** — crop, zoom, color, several texts and images, music, speed… one video or a queue of several, with presets, batch and merge.
+- **Edit** — crop, zoom, color, several texts and images, music, speed, clips joined at the end… one video or a queue of several, with presets, batch and merge.
 - **Smart cut** — turn a long 16:9 video (a file or a YouTube / Douyin link) into a 9:16 series *Part 1, Part 2…* or the best moments, never cut mid-sentence, with word-by-word captions. Runs on your computer.
-- **Story video** — write a script, get a vertical animated story: one main character drawn in Google Flow, a picture per scene, an AI narrator, music, captions and a DAY / LV counter.
+- **Story video** — write a script, get a vertical animated story: one main character drawn in Google Flow, scenes that move like hand-drawn animation, real stock footage between them, an AI narrator, music, captions and a DAY / LV counter. Several stories render in a queue.
 - **Post to TikTok** — one video or many at once, each with its own caption, Gemini-suggested hashtags and schedule (e.g. every day at 11:00, 18:00 and 21:00), through Chrome Portable profiles with a VPN check.
 - **Research** — score hot niches, find young fast-growing Shorts (or long-video) channels and check whether they are already on TikTok.
 - **Sync** — share saved channels, downloads, posts, research and presets between two PCs through a private GitHub repo, encrypted.
@@ -50,6 +50,7 @@ Filenames follow the video title or caption. Videos already downloaded (or marke
 
   ![Three texts and a logo, each dragged into place on the output preview](docs/images/editor-layers.jpg)
 - **Queue** — open several videos at once (drop them on the window, or *Edit selected* in Downloaded). Each box keeps its own edits; **Apply to all** copies the current edits to the others (trims stay per video), **Export all** exports them one after another and **Post all** sends the exported files to TikTok.
+- **Join clips at the end** — in Edit, add one or more clips after the video (an outro, a second part). The edits (crop, texts, music…) then apply to the whole joined video; each video in the queue keeps its own clips.
 - **Batch** — save an edit as a preset and apply it to many videos.
 - **Merge** — combine clips into one video (blurred background, letterbox, or crop; crossfade).
 - **Smart cut** — see below.
@@ -86,13 +87,13 @@ Whisper uses an NVIDIA GPU when CUDA 12 / cuDNN 9 are available (for example `pi
 
 Post to your TikTok channels, each logged in inside its own profile of **Google Chrome Portable** (with its own VPN extension).
 
-1. Open the **TikTok** tab and choose your `GoogleChromePortable` folder — its profiles are listed (from `Data\profile\Local State`).
+1. Open the **Settings** tab and choose your `GoogleChromePortable` folder — its profiles are listed (from `Data\profile\Local State`).
 2. For each profile, set the country its VPN must show (guessed from names like `TT-JP-Leather`), or *No VPN check*.
 3. Post:
    - **One video** — the ✈ button in Downloaded, Batch, Merge or the editor: pick the profile, edit the caption, optionally **Schedule** (5-minute steps, at least 15 minutes from now, up to about 30 days ahead).
    - **Several videos** — *Post selected* in Downloaded, *Post all* in the editor queue or Smart cut: one caption and one time per video. Spread the times *every N minutes/hours* from a start time, or *each day at* fixed times (e.g. `11:00, 18:00, 21:00`) — 30 videos then fill 10 days. The VPN is checked once, then each video is uploaded in its own tab.
 
-**# Hashtags** in the post dialog (and **# Hashtags for all** when posting several videos) asks Google Gemini for 5 widely used TikTok hashtags for the title, in the market of the chosen profile (JP, US…), and puts them at the end of the caption, replacing tags added before. The free Gemini API key and the prompt are set in the **TikTok** tab (the same key is used by Story video).
+**# Hashtags** in the post dialog (and **# Hashtags for all** when posting several videos) asks Google Gemini for 5 widely used TikTok hashtags for the title, in the market of the chosen profile (JP, US…), and puts them at the end of the caption, replacing tags added before. Free Gemini API keys are set in the **Settings** tab — add several, and the next one is used when one runs out of free requests (then the local Ollama model). The same keys are used by Story video.
 
 ![Post dialog: # Hashtags next to the caption, scheduled post](docs/images/post-hashtags.jpg)
 
@@ -111,14 +112,21 @@ Owner edition. In **Editor → Story**, a script becomes a 9:16 animated story w
 1. **Main character** — type a name and a description and Flow draws a character sheet (front, three-quarter, side and back views), or use a picture you already have. Characters are kept in a library and reused; the sheet is the reference for every scene, so the character looks the same throughout.
 2. **Script → scenes** — paste the narration. It is split into scenes with Gemini (the local Ollama model when Gemini fails, plain sentences as a last resort). Every scene can be edited: what the picture shows, the opening title, the DAY / LV counter and progress bar, a pop word (*LEVEL UP!*) and a cut or whip transition.
 3. **Render**
-   - The narration is read in AI Studio with the chosen voice and speaking style.
-   - Music: none, a track made in Flow Music, or your own file. It is ducked under the voice.
-   - Each scene is drawn in Flow with the character sheet attached. The sheet is uploaded once per Flow project and picked again for later scenes. Flow's corner mark is removed.
-   - Scenes are timed on the narration with Whisper, then rendered with gentle motion, captions (1–4 words at a time), the counter and the transitions, at -14 LUFS.
+   - **Stock footage** (Pixabay, on by default): Gemini picks about 60 % of the scenes (not the first or the last) and three searches for each, from specific to broad; a clip is kept only when its tags match the subject. These scenes play the real footage instead of a picture.
+   - The narration is read in AI Studio with the chosen voice and speaking style. The Voice field suggests AI Studio's voices with their descriptions, lively narrators first.
+   - Music: none, a track made in Flow Music, or your own file. It is ducked under the voice and keeps playing to the end.
+   - Each remaining scene is drawn in Flow with the character sheet attached — only the scenes that show a picture, since the stock footage is chosen first. The sheet is uploaded once per Flow project and picked again for later scenes. Flow's corner mark is removed.
+   - **Scene motion** (on by default): Flow draws every picture twice more, "a split second later", and the video plays the three drawings in a loop (5 a second), so characters and things move like hand-drawn animation. The drawings are lined up and relit to match the picture.
+   - **Faces blink & talk** (optional): for up to 6 scenes with a big face (not those that already move), Flow draws the eyes closed and, for a close face, the mouth half open and open; the face blinks every few seconds and the mouth follows the narration.
+   - **Motion**: *Dynamic* cuts each scene into wide / medium / close shots framed on the face, with zoom punches and a shake on key words (numbers, names), whip pans, light leaks, dust and grain; *Simple* is one slow zoom per scene.
+   - **Length**: *Over 1 minute* always gives at least 1:02 (the last scene holds on, with the music, when the narration is shorter); *Short* follows the narration.
+   - Scenes are timed on the narration with Whisper, then rendered with captions (1–2 big words at a time in Dynamic, key words in gold), the counter and the transitions, at -14 LUFS.
 
-The video is saved as `<download folder>\Story video\<title>\<title>.mp4`, next to its pictures, voice, music and `project.json`. Rendering the same title again reuses everything that did not change (a scene is only drawn again when its picture description changes), so an interrupted render resumes. If Flow reports *unusual activity* or no credits left, the render stops with a message — the finished pictures are kept.
+**Queue.** Render adds the story to a queue: one story at a time uses Chrome (voice, music, pictures) while the previous one renders on the computer, and each finished story has its own *Open in Editor*, *Post* and *Show file* buttons (*Post all finished* posts them together). A failed or stopped story can be retried and continues where it stopped. While the queue works, the rest of the app stays usable; only TikTok posting and drawing a character wait their turn for Chrome.
 
-Needs a Gemini API key for scene planning (set in the **TikTok** tab), and the Chrome Portable folder from the TikTok tab. Automating Google's apps may be against their terms; you are responsible for the account you use. Turn on TikTok's *AI-generated content* label when posting these videos.
+The video is saved as `<download folder>\Story video\<title>\<title>.mp4`, next to its pictures, motion drawings, stock clips, voice, music and `project.json`. Rendering the same title again reuses everything that did not change (a scene is only drawn again when its picture description changes). If Flow reports *unusual activity* while drawing the scene pictures, the story stops with a message — the finished pictures are kept; for motion and face drawings it waits a minute and tries again (up to 3 times), and a scene whose drawings fail just stays still.
+
+Needs Gemini API keys for scene planning and a Pixabay API key for stock footage (both in the **Settings** tab), and the Chrome Portable folder from the Settings tab. Automating Google's apps may be against their terms; you are responsible for the account you use. Turn on TikTok's *AI-generated content* label when posting these videos.
 
 ## Research (niches → channels → TikTok check)
 
@@ -163,6 +171,8 @@ The commercial app is locked until it is activated with a key made for that comp
 2. You make the key in the **Keys** tab of the owner app (or `tools\keygen.bat` / `python tools/keygen.py issue <MACHINE-ID> --note "name"`): the key is printed, copied to the clipboard and listed in `%USERPROFILE%\.grabber-keygen\issued.csv`.
 3. The buyer pastes the key → activated. The key only works on that machine (Ed25519-signed Machine ID + issue date), so sharing it does nothing. Lifetime by default; `--days N` makes a key that expires, `--minutes N` a short test or trial key.
 
+**Release build for other people** — `build_release.py` (see *Build a `.exe`*) packs the owner edition without the Keys tab and the key generator: every other feature, never locked, no key needed, and no readable source (every module of the app is compiled to machine code). Anyone with the zip can use it and pass it on.
+
 The signing key is `%USERPROFILE%\.grabber-keygen\private.key` — **outside the repo, back it up and never share it**. `python tools/keygen.py init` creates it once and prints the public key embedded in `license.py`. `tools/` is not bundled into the exe. A reinstall of Windows changes the Machine ID: issue a new key.
 
 ## Logs
@@ -189,7 +199,7 @@ Stored under `%USERPROFILE%\.yt-shorts-downloader\` (not in this repo):
 
 `settings.json`, `saved.json`, `downloaded.json`, `accounts.json`, `edit_presets.json`, `tiktok_posts.json`, `research_cache.json`, `logs.jsonl`, Facebook / Douyin / Instagram login sessions, the in-app yt-dlp engine update, Smart cut models (`models\`) and analysis cache (`smartcut_cache\`), and Story screenshots taken when a Google step fails (`story_shots\`).
 
-Story videos and their character library are saved in the download folder: `<download folder>\Story video\` (`Characters\` holds each character's sheet).
+Story videos and their character library are saved in the download folder: `<download folder>\Story video\` (`Characters\` holds each character's sheet; each story folder has `images\original`, `images\clean`, `images\motion`, `images\anim` and `stock\`).
 
 ## Build a `.exe` (optional)
 
@@ -204,6 +214,15 @@ Output is `dist\Grabber\` (includes ffmpeg if `bin\` is present, and faster-whis
 .venv\Scripts\python build.py --no-shortcut
 ```
 
+**Release to give to other people** (no Keys tab, never locked, no readable source):
+
+```bat
+.venv\Scripts\python -m pip install nuitka pyinstaller
+.venv\Scripts\python build_release.py
+```
+
+Every module of the app is compiled to a `.pyd` with [Nuitka](https://nuitka.net) (needs Visual Studio Build Tools with C++), then bundled with PyInstaller. Output is `dist\release\Grabber\` and `dist\release\Grabber.zip`; the build stops if any `.py` / `.pyc` of the app is left inside. Compiled code is much harder to read back than PyInstaller's bytecode, but no packaging is impossible to reverse.
+
 ## Layout
 
 | Path | Role |
@@ -211,7 +230,8 @@ Output is `dist\Grabber\` (includes ffmpeg if `bin\` is present, and faster-whis
 | `app.py` | Backend and pywebview window |
 | `editor.py` | ffmpeg pipeline (crop, color, text/logo, music, presets, merge) |
 | `smartcut.py` | Smart cut: transcription, scene/motion scan, series and moment picking, face / action reframe, captions, render |
-| `story.py` | Story video: scene planning, corner-mark removal, scene timing, captions, counter, render |
+| `story.py` | Story video: scene planning, corner-mark removal, scene timing, captions, counter, Dynamic camera, scene motion and blinking faces, render |
+| `stock.py` | Stock footage for Story video: Gemini picks scenes and searches, Pixabay search and download |
 | `labs.py` | Drives Google Flow, AI Studio and Flow Music in a Chrome Portable profile (CDP) |
 | `hashtags.py` | Gemini hashtag suggestions for TikTok captions |
 | `sync.py` | Encrypted data sync through a private GitHub repo |
@@ -224,6 +244,7 @@ Output is `dist\Grabber\` (includes ffmpeg if `bin\` is present, and faster-whis
 | `keygen.py`, `tools/keygen.py` | Seller-only license key generator (Keys tab + command line) |
 | `engine.py` | Update yt-dlp from PyPI from inside the app |
 | `build.py` | Package the `.exe` with PyInstaller |
+| `build_release.py` | Release for other people: modules compiled with Nuitka, no Keys tab, zipped |
 | `tools/make_icon.py` | Regenerate the icon (needs Pillow) |
 | `docs/images/` | Screenshots used in this README |
 
