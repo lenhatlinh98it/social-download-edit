@@ -12,7 +12,7 @@ function stOpts() {
     music: st.music, musicPrompt: $("#stMusicPrompt").value.trim(), musicFile: st.musicFile,
     captions: $("#stCaptions").checked, counter: $("#stCounter").checked, removeMark: $("#stRemoveMark").checked,
     hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
-    stock: $("#stStock").checked, length: $("#stLength").value, animate: $("#stAnimate").checked,
+    stock: $("#stStock").checked, length: $("#stLength").value, animate: $("#stAnimate").checked, sceneMotion: $("#stSceneMotion").checked,
   };
 }
 
@@ -155,6 +155,7 @@ async function stLoad() {
     $("#stStock").checked = o.stock !== false;
     $("#stLength").value = o.length || "long";
     $("#stAnimate").checked = !!o.animate;
+    $("#stSceneMotion").checked = o.sceneMotion !== false;
     st.profile = o.profile;
     st.ready = true;
   }
@@ -224,7 +225,7 @@ $("#stMusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();
   if (res.ok) { st.musicFile = res.path; stRender(); }
 });
-["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock", "#stLength", "#stAnimate"]
+["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock", "#stLength", "#stAnimate", "#stSceneMotion"]
   .forEach((id) => $(id).addEventListener("change", () => api.story_save(stOpts())));
 
 /* ---------- step 3: render ---------- */

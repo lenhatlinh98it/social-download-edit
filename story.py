@@ -388,8 +388,64 @@ def voice_envelope(path):
     return rms / (np.percentile(rms, 95) + 1e-9)
 
 
+def _scene_still(project_dir, s):
+    """The scene's picture - or, for a stock footage scene that has none (Flow draws only the scenes that show a
+    picture), the first frame of its footage."""
+    if s.get("image") and os.path.isfile(os.path.join(project_dir, s["image"])):
+        return read_image(os.path.join(project_dir, s["image"]))
+    clip = os.path.join(project_dir, s["stock"]) if s.get("stock") else ""
+    if clip and os.path.isfile(clip):
+        data = np.fromfile(clip, np.uint8)  # OpenCV cannot open every unicode path: go through a temporary copy
+        tmp = os.path.join(tempfile.gettempdir(), f"grabber-still-{os.getpid()}.mp4")
+        data.tofile(tmp)
+        cap = cv2.VideoCapture(tmp)
+        ok, frame = cap.read()
+        cap.release()
+        os.remove(tmp)
+        if ok:
+            return frame
+    raise FileNotFoundError(f"Scene “{s.get('text', '')[:40]}” has neither its picture nor its stock footage - "
+                            "render the story again")
+
+
+class Frames:
+    """A scene drawn three times by Flow (the picture and two "a split second later" edits), played picture, +1, +2,
+    +1, ... at 5 drawings a second like hand-drawn animation."""
+    RATE = 5
+
+    def __init__(self, base, edits):
+        self.frames = [base] + [_align_edit(base, e) for e in edits]
+        self.order = [0, 1, 2, 1] if len(self.frames) > 2 else [0, 1]
+
+    def at(self, lt):
+        return self.frames[self.order[int(max(lt, 0) * self.RATE) % len(self.order)]]
+
+
+def _align_edit(base, img):
+    """Line a Flow edit up on the picture (it may come back shifted or zoomed a little) and give it the picture's
+    broad light, so the drawings do not jump or flicker when they take turns."""
+    bh, bw = base.shape[:2]
+    img = cv2.resize(img, (bw, bh))
+    s = 0.25
+    g1 = cv2.cvtColor(cv2.resize(base, None, fx=s, fy=s), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g2 = cv2.cvtColor(cv2.resize(img, None, fx=s, fy=s), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    warp = np.eye(2, 3, dtype=np.float32)
+    try:
+        _, warp = cv2.findTransformECC(g1, g2, warp, cv2.MOTION_AFFINE,
+                                       (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-5), None, 5)
+    except cv2.error:
+        warp = np.eye(2, 3, dtype=np.float32)
+    warp[:, 2] /= s
+    out = cv2.warpAffine(img, warp, (bw, bh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                         borderMode=cv2.BORDER_REFLECT).astype(np.float32)
+    sig = 30 * bw / 1536
+    b = base.astype(np.float32)
+    out = out * (cv2.GaussianBlur(b, (0, 0), sig) + 8) / (cv2.GaussianBlur(out, (0, 0), sig) + 8)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def _picture(src, lt):
-    return src.at(lt) if isinstance(src, (Clip, Anim)) else src
+    return src.at(lt) if isinstance(src, (Clip, Anim, Frames)) else src
 
 
 class Dynamic:
@@ -631,7 +687,7 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
     workdir = tempfile.mkdtemp(prefix="grabber-story-")
     srcs = []
     try:
-        imgs = [read_image(os.path.join(project_dir, s["image"])) for s in scenes]
+        imgs = [_scene_still(project_dir, s) for s in scenes]
         srcs = list(imgs)  # a scene's stock footage, when it has some, instead of its picture
         for i, s in enumerate(scenes):
             clip = os.path.join(project_dir, s["stock"]) if s.get("stock") else ""
@@ -639,10 +695,19 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
                 local = os.path.join(workdir, f"stock{i:03d}.mp4")  # OpenCV cannot open every unicode path
                 shutil.copyfile(clip, local)
                 srcs[i] = Clip(local, durs[i])
+        for i, s in enumerate(scenes):  # scene motion: Flow's "a split second later" drawings of the picture
+            paths = [os.path.join(project_dir, p) for p in s.get("motion") or []]
+            if paths and all(os.path.isfile(p) for p in paths) and not isinstance(srcs[i], Clip):
+                edits = [read_image(p) for p in paths]
+                if s.get("image") != s.get("original"):  # the picture had its corner mark removed: so do the edits
+                    edits = [remove_corner_mark(e)[0] for e in edits]
+                srcs[i] = Frames(imgs[i], edits)
+        if any(isinstance(x, Frames) for x in srcs):
+            log(f"{sum(1 for x in srcs if isinstance(x, Frames))} scenes move")
         env = None
         for i, s in enumerate(scenes):  # a face that blinks / talks: Flow edits of the scene's picture
             a = s.get("anim") or {}
-            if (a.get("eyes") or a.get("mouths")) and not isinstance(srcs[i], Clip):
+            if (a.get("eyes") or a.get("mouths")) and not isinstance(srcs[i], (Clip, Frames)):
                 if a.get("mouths") and env is None:
                     env = voice_envelope(voice)
                 eyes = read_image(os.path.join(project_dir, a["eyes"])) if a.get("eyes") else None

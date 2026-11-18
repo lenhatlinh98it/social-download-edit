@@ -2047,7 +2047,7 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True, "length": "long", "animate": False}
+                      "stock": True, "length": "long", "animate": False, "sceneMotion": True}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2367,15 +2367,6 @@ class Api:
         voice = os.path.join(folder, "voice.wav")
         need_voice = not os.path.isfile(voice) or old.get("narration") != narration or old.get("voiceName") != opts["voice"]
 
-        jobs = []
-        for i, s in enumerate(scenes):
-            s["prompt"] = story.scene_prompt(s, char, style)
-            reuse = old_prompts.get(s["prompt"])
-            if reuse and os.path.isfile(os.path.join(folder, reuse)):  # same picture asked as last time: keep it
-                s["original"] = reuse
-                continue
-            s["original"] = os.path.join("images", "original", f"{i + 1:03d}.jpg")
-            jobs.append((s["prompt"], os.path.join(folder, s["original"])))
         music = None
         if opts["music"] == "file":
             music = "music" + os.path.splitext(opts["musicFile"])[1].lower()
@@ -2393,6 +2384,25 @@ class Api:
         def save():
             with open(pj, "w", encoding="utf-8") as f:
                 json.dump(project, f, ensure_ascii=False, indent=1)
+        save()
+        # stock footage first (Pixabay + Gemini, no Chrome): Flow then draws only the scenes that show a picture
+        if opts.get("stock") and pixabay_key():
+            self._story_stock(folder, scenes, old, pixabay_key(), lambda text, _v=None: progress(text, None), log, save)
+        jobs = []
+        for i, s in enumerate(scenes):
+            s["prompt"] = story.scene_prompt(s, char, style)
+            reuse = old_prompts.get(s["prompt"])
+            if reuse and os.path.isfile(os.path.join(folder, reuse)):  # same picture asked as last time: keep it
+                s["original"] = reuse
+                continue
+            if s.get("stock"):  # its footage plays instead of a picture
+                s.pop("original", None)
+                continue
+            s["original"] = os.path.join("images", "original", f"{i + 1:03d}.jpg")
+            jobs.append((s["prompt"], os.path.join(folder, s["original"])))
+        if sum(1 for s in scenes if s.get("stock")):
+            log(f"Flow draws {len(jobs)} picture(s): {sum(1 for s in scenes if s.get('stock'))} scene(s) use stock "
+                "footage instead")
         save()
 
         if need_voice or need_music or jobs:
@@ -2412,7 +2422,7 @@ class Api:
                     progress("Making the background music in Flow Music…", 0.11)
                     s.music(opts["musicPrompt"], os.path.join(folder, music))
                 if jobs:
-                    total = len(scenes)
+                    total = sum(1 for s in scenes if s.get("original"))  # stock footage scenes have no picture
                     done = [total - len(jobs)]  # pictures kept from an earlier run that stopped
 
                     def picture(_p, _d):
@@ -2436,14 +2446,16 @@ class Api:
                                            "render again - the finished pictures are kept.")
         progress("Removing the corner mark…" if opts["removeMark"] else "Preparing the pictures…", 0.72)
         for s in scenes:
-            if opts["removeMark"]:
+            if not s.get("original"):  # a stock footage scene
+                s.pop("image", None)
+            elif opts["removeMark"]:
                 s["image"] = os.path.join("images", "clean", os.path.basename(s["original"]))
                 story.clean_file(os.path.join(folder, s["original"]), os.path.join(folder, s["image"]))
             else:
                 s["image"] = s["original"]
         save()
-        if opts.get("stock") and pixabay_key():
-            self._story_stock(folder, scenes, old, pixabay_key(), progress, log, save)
+        if opts.get("sceneMotion"):
+            self._story_motion(folder, scenes, root, profile, opts, progress, log, cancel, save)
         if opts.get("animate"):
             self._story_anim(folder, scenes, root, profile, opts, progress, log, cancel, save)
         return {"title": title, "folder": folder, "voice": voice, "opts": opts}
@@ -2458,6 +2470,63 @@ class Api:
                   "mouth2": "the main character's mouth is open wide as if speaking loudly, a little of the teeth "
                             "showing."}
 
+    def _flow_edits(self, src, jobs, root, profile, opts, log, cancel, what):
+        """Flow edits of the picture `src` ([(prompt, dst)]), in a new Flow project. "Unusual activity" is tried again
+        after a minute (the user's experience: Flow lets pictures through again then), up to 3 times."""
+        shots = os.path.join(facebook.DATA_DIR, "story_shots")
+        for attempt in range(3):
+            jobs = [j for j in jobs if not os.path.isfile(j[1])]
+            if not jobs or cancel():
+                return
+            try:
+                with labs.Session(root, profile, shots, log, cancel) as sess:
+                    sess.flow_pictures(jobs, [src], None, hires=opts.get("hires", True))
+            except labs.LabsError as ex:
+                if "unusual activity" not in str(ex) or attempt == 2:
+                    log(f"{what} stays still ({str(ex)[:120]})")
+                    return
+                log("Flow reports unusual activity - waiting a minute, then trying again")
+                for _ in range(65):
+                    if cancel():
+                        return
+                    time.sleep(1)
+
+    MOTION_KEEP = ("Edit the reference picture into the next frame of a hand-drawn animation. Keep exactly the same "
+                   "drawing style, line art, colors, lighting, framing and camera angle, the same background, and "
+                   "every character's face, body and clothes. Nothing is added or removed. ")
+    MOTION_STEPS = ("A split second later: the characters' heads, arms and hands move slightly as they keep doing "
+                    "what they are doing, and loose things (papers, smoke, sparks, rain, clouds, lightning, flames, "
+                    "water, leaves) shift a little.",
+                    "A moment later: the same movements continue a little further than a small step, heads, arms and "
+                    "hands clearly in a slightly different position, loose things (papers, smoke, sparks, rain, "
+                    "clouds, lightning, flames, water, leaves) moved on.")
+
+    def _story_motion(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
+        """Scene motion: Flow draws every picture scene twice more, "a split second later", and the render plays the
+        three drawings in a loop. Never stops the story: a scene whose drawings fail stays still."""
+        todo = [i for i, s in enumerate(scenes) if not s.get("stock")]
+        os.makedirs(os.path.join(folder, "images", "motion"), exist_ok=True)
+        for k, i in enumerate(todo):
+            if cancel():
+                break
+            s = scenes[i]
+            s.pop("motion", None)
+            src = os.path.join(folder, s["original"])
+            name = os.path.splitext(os.path.basename(s["original"]))[0]
+            files = [os.path.join("images", "motion", f"{name}_{n}.jpg") for n in (1, 2)]
+
+            def fresh(rel):  # drawn from this very picture
+                p = os.path.join(folder, rel)
+                return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
+            jobs = [(self.MOTION_KEEP + step, os.path.join(folder, f)) for f, step in zip(files, self.MOTION_STEPS)
+                    if not fresh(f)]
+            progress(f"Scene motion: scene {i + 1} ({k + 1}/{len(todo)})…", None)
+            self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}")
+            if all(fresh(f) for f in files):
+                s["motion"] = files
+            save()
+        log(f"Scene motion: {sum(1 for s in scenes if s.get('motion'))} of {len(todo)} picture scenes move")
+
     def _story_anim(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
         """Faces that blink (and talk): Flow edits of the pictures with the biggest faces - eyes closed, and for a
         close face the mouth half open and open. The render pastes them only where they differ. Never stops the
@@ -2470,7 +2539,7 @@ class Api:
         found = []
         for i, s in enumerate(scenes):
             s.pop("anim", None)
-            if s.get("stock"):
+            if s.get("stock") or s.get("motion"):  # a scene that moves already has its own drawings
                 continue
             img = story.read_image(os.path.join(folder, s["original"]))
             spot = story.face_spot(img, yunet) if img is not None else story.NO_FACE
@@ -2482,7 +2551,6 @@ class Api:
             save()
             return
         os.makedirs(os.path.join(folder, "images", "anim"), exist_ok=True)
-        shots = os.path.join(facebook.DATA_DIR, "story_shots")
         for k, (h, i) in enumerate(sorted(picked, key=lambda p: p[1])):
             s = scenes[i]
             src = os.path.join(folder, s["original"])
@@ -2496,23 +2564,7 @@ class Api:
             jobs = [(self.ANIM_KEEP + self.ANIM_EDITS[kind], os.path.join(folder, files[kind]))
                     for kind in kinds if not fresh(files[kind])]
             progress(f"Faces that blink: scene {i + 1} ({k + 1}/{len(picked)})…", None)
-            for attempt in range(3):
-                if not jobs or cancel():
-                    break
-                try:
-                    with labs.Session(root, profile, shots, log, cancel) as sess:
-                        sess.flow_pictures(jobs, [src], None, hires=opts.get("hires", True))
-                    break
-                except labs.LabsError as ex:
-                    if "unusual activity" not in str(ex) or attempt == 2:
-                        log(f"Faces: scene {i + 1} stays still ({str(ex)[:120]})")
-                        break
-                    log("Flow reports unusual activity - waiting a minute, then trying again")
-                    for _ in range(65):  # the user's experience: it lets pictures through again after a minute
-                        if cancel():
-                            break
-                        time.sleep(1)
-                jobs = [j for j in jobs if not os.path.isfile(j[1])]
+            self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Faces: scene {i + 1}")
             if fresh(files["eyes"]):
                 s["anim"] = {"eyes": files["eyes"]}
                 if all(fresh(files.get(m, "")) for m in ("mouth1", "mouth2")) and "mouth1" in files:
