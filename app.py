@@ -38,10 +38,11 @@ except ImportError:
     smartcut = None
 try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome profile)
     import labs
+    import stickman
     import stock
     import story
 except ImportError:
-    labs = stock = story = None
+    labs = stickman = stock = story = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -74,9 +75,10 @@ LOG_EVENTS = {"list", "done", "editDone", "batchDone", "queueDone", "stripDone",
 TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_task": "editor", "_batch_task": "editor",
                 "_merge_task": "editor", "_strip_task": "editor", "_export_many_task": "editor",
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
-                "_story_character_task": "story", "_story_plan_task": "story"}
+                "_story_character_task": "story", "_story_plan_task": "story",
+                "_stick_plan_task": "stickman", "_stick_render_task": "stickman"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
-CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task"}
+CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task"}
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
               **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
@@ -2344,6 +2346,174 @@ class Api:
         with self._stq_lock:
             items = [{k: j[k] for k in ("id", "title", "state", "text", "value", "path", "error")} for j in self._stq]
             return {"ok": True, "items": items, "active": self._stq_worker or self._stq_renders > 0}
+
+    # ---------- Stickman video: every frame drawn with code, the scenes picked from templates ----------
+    STICK_DEFAULTS = {"profile": "", "voiceSource": "studio", "voiceFile": "", "voice": "Knox",
+                      "voiceStyle": "Fast-paced, punchy TikTok storyteller: energetic, confident, short pauses only, "
+                      "keeps the momentum, never slow or sleepy.", "music": "none",
+                      "musicPrompt": "Instrumental only, no vocals. Light, playful background music for an animated "
+                      "story video, building toward an emotional ending. Clean mix.", "musicFile": "",
+                      "palette": "emerald", "captions": True, "length": "long"}
+
+    def _stick_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")
+
+    def stick_state(self):
+        if not stickman:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.STICK_DEFAULTS, **(s.get("stickman") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root), "gemini": len(gemini_keys(s)),
+                "palettes": [{"id": k, "label": v["label"],
+                              "colors": ["#%02x%02x%02x" % v[c] for c in ("top", "accent", "shirt")]}
+                             for k, v in stickman.PALETTES.items()],
+                "scenes": stickman.SCENES, "icons": stickman.ICONS, "moods": stickman.MOODS}
+
+    def stick_save(self, opts):
+        save_setting("stickman", {**self.STICK_DEFAULTS,
+                                  **{k: v for k, v in (opts or {}).items() if k in self.STICK_DEFAULTS}})
+        return {"ok": True}
+
+    def stick_pick_voice(self):
+        picked = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("Audio files (*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac)", "All files (*.*)"))
+        return {"ok": True, "path": picked[0]} if picked else {"ok": False, "cancelled": True}
+
+    def stick_plan(self, script, opts):
+        if not stickman:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.STICK_DEFAULTS, **(opts or {})}
+        self.stick_save(opts)
+        script = (script or "").strip()
+        from_file = opts["voiceSource"] == "file" and os.path.isfile(opts.get("voiceFile") or "")
+        if len(script.split()) < 5 and not from_file:
+            return {"ok": False, "error": "Paste the script first, or choose your voice file (its words become the script)."}
+        if not self._run(self._stick_plan_task, script, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _stick_logger(self):
+        def progress(text, value=None):
+            self._emit("skProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "stickman", message)
+            self._emit("skLog", message=message)
+        return progress, log
+
+    def _stick_words(self, wav, log):
+        segs, _ = smartcut.transcribe(wav, "small", os.path.join(facebook.DATA_DIR, "models"), None,
+                                      lambda _v: None, self._edit_cancel.is_set, log)
+        return segs, [(w["start"], w["end"], w["word"]) for seg in segs for w in seg["words"]]
+
+    def _stick_plan_task(self, script, opts):
+        self._edit_cancel.clear()
+        progress, log = self._stick_logger()
+        if len(script.split()) < 5:  # no script: the voice file's own words
+            progress("Listening to the voice file…", None)
+            ffmpeg, _ = self._tools()
+            wav = os.path.join(facebook.DATA_DIR, "stickman_listen.wav")
+            r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", opts["voiceFile"], "-ac", "1",
+                             "-ar", "16000", wav])
+            if r.returncode != 0:
+                raise RuntimeError("Can't read the voice file: " + r.stderr.strip()[-200:])
+            segs, _ = self._stick_words(wav, log)
+            script = " ".join(seg["text"].strip() for seg in segs).strip()
+            self._emit("skScript", script=script)
+        progress("Picking a scene for every sentence…", None)
+        local = smartcut.DEFAULT_LLM if smartcut and smartcut.DEFAULT_LLM in (smartcut.ollama_models() or []) else ""
+        scenes, engine_name = stickman.plan(script, gemini_keys(), local, log)
+        log(f"{len(scenes)} scenes planned with {engine_name}")
+        self._emit("skScenes", scenes=scenes, engine=engine_name)
+
+    def stick_render(self, title, scenes, opts):
+        if not stickman:
+            return {"ok": False, "error": "Not available in this edition."}
+        scenes = [s for s in (scenes or []) if (s.get("text") or "").strip()]
+        if not scenes:
+            return {"ok": False, "error": "Split the script into scenes first."}
+        opts = {**self.STICK_DEFAULTS, **(opts or {})}
+        self.stick_save(opts)
+        if opts["voiceSource"] == "file" and not os.path.isfile(opts.get("voiceFile") or ""):
+            return {"ok": False, "error": "Choose your voice file, or let AI Studio read the script."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick another music option."}
+        if opts["voiceSource"] == "studio" or opts["music"] == "flow":
+            try:
+                self._story_profile(opts)
+            except RuntimeError as ex:
+                return {"ok": False, "error": str(ex)}
+        if not self._run(self._stick_render_task, (title or "").strip() or "Stickman", scenes, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _stick_render_task(self, title, scenes, opts):
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._stick_logger()
+        ffmpeg, ffprobe = self._tools()
+        folder = os.path.join(self._stick_root(), safe_name(title, fallback="Stickman", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        pj = os.path.join(folder, "project.json")
+        try:
+            with open(pj, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        narration = " ".join(s["text"].strip() for s in scenes)
+        voice = os.path.join(folder, "voice.wav")
+        source = opts["voiceFile"] if opts["voiceSource"] == "file" else f"studio:{opts['voice']}"
+        need_voice = not os.path.isfile(voice) or old.get("narration") != narration or old.get("voiceFrom") != source
+        if opts["voiceSource"] == "file" and need_voice:
+            r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", opts["voiceFile"], "-ac", "1",
+                             "-ar", "48000", voice])
+            if r.returncode != 0:
+                raise RuntimeError("Can't read the voice file: " + r.stderr.strip()[-200:])
+            need_voice = False
+        music = None
+        if opts["music"] == "file":
+            music = "music" + os.path.splitext(opts["musicFile"])[1].lower()
+            shutil.copyfile(opts["musicFile"], os.path.join(folder, music))
+        elif opts["music"] == "flow":
+            music = "music.wav"
+        need_music = opts["music"] == "flow" and (not os.path.isfile(os.path.join(folder, music))
+                                                  or old.get("musicPrompt") != opts["musicPrompt"])
+        if need_voice or need_music:
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                if need_voice:
+                    parts = []
+                    chunks = story.narration_chunks(scenes)
+                    for k, text in enumerate(chunks):
+                        progress(f"Narrating in AI Studio ({k + 1}/{len(chunks)})…", 0.02 + 0.2 * k / len(chunks))
+                        parts.append(s.tts(text, os.path.join(folder, f"voice_part{k + 1}.wav"), opts["voice"],
+                                           opts["voiceStyle"]))
+                    story.join_audio(ffmpeg, parts, voice)
+                    for part in parts:
+                        os.remove(part)
+                if need_music:
+                    progress("Making the background music in Flow Music…", 0.25)
+                    s.music(opts["musicPrompt"], os.path.join(folder, music))
+        log(f"Narration: {story.audio_length(ffprobe, voice):.1f} s")
+        project = {"title": title, "narration": narration, "voice": "voice.wav", "voiceFrom": source, "music": music,
+                   "musicPrompt": opts["musicPrompt"], "scenes": scenes,
+                   "options": {"palette": opts["palette"], "captions": bool(opts["captions"]), "musicVolume": 0.22,
+                               "minLength": 62 if opts["length"] == "long" else 0}}
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump(project, f, ensure_ascii=False, indent=1)
+        progress("Timing the scenes on the narration…", 0.3)
+        _, words = self._stick_words(voice, log)
+        dst = editor.unique_output(folder, safe_name(title, fallback="Stickman", limit=100))
+        res = stickman.render(ffmpeg, ffprobe, folder, words, dst,
+                              lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v), cancel, log)
+        self._log("success", "stickman", f"{title}: {res['duration']:.0f} s video made", dst)
+        self._notify("Stickman video finished", f"{title} ({res['duration']:.0f} s)")
+        self._emit("skDone", path=dst, name=os.path.basename(dst), duration=res["duration"], title=title)
 
     def _story_prepare(self, title, slug, scenes, opts, progress, log, cancel):
         """The Chrome part of a story (voice, music, pictures) plus the pictures' clean-up and the stock footage."""

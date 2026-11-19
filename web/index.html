@@ -305,7 +305,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -851,6 +851,65 @@
             </div>
           </aside>
         </div>
+
+        <div class="ed-body sk-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="skEngine"></span></div>
+              <input id="skTitle" placeholder="Title of the video, e.g. He Survived Both Bombs" spellcheck="false">
+              <textarea id="skScript" rows="5" placeholder="Paste the narration, word for word. With your own voice file you can leave this empty: its words become the script."></textarea>
+              <div class="ed-actions st-plan-row">
+                <span class="muted st-hint">Every frame is drawn with code — no AI pictures. Gemini picks a scene template for each sentence; change any of them before rendering.</span>
+                <button class="btn primary sm" id="skPlan">Split into scenes</button>
+              </div>
+              <div class="file-list" id="skScenes"></div>
+            </div>
+            <div class="sc-log mono" id="skLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice</div>
+              <div class="chips" id="skVoiceSource"><button data-v="studio" class="on">AI Studio reads it</button><button data-v="file">My voice file</button></div>
+              <div class="sk-studio">
+                <label class="ed-field">Chrome profile signed in to Google<select id="skProfile"></select></label>
+                <label class="ed-field">Voice<input id="skVoice" list="stVoices" spellcheck="false"></label>
+                <label class="ed-field">How it reads<textarea id="skVoiceStyle" rows="3"></textarea></label>
+              </div>
+              <button class="btn ghost sm" id="skVoicePick">Choose voice file…</button>
+              <span class="muted mono st-hint" id="skVoiceName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="skMusic"><button data-v="none" class="on">None</button><button data-v="flow">Make in Flow Music</button><button data-v="file">My file</button></div>
+              <textarea id="skMusicPrompt" rows="3"></textarea>
+              <button class="btn ghost sm" id="skMusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="skMusicName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Look</div>
+              <div class="sk-palettes" id="skPalettes"></div>
+              <label class="ed-field">Length<select id="skLength">
+                <option value="long">Over 1 minute — always at least 1:02 (the last scene holds on if the narration is shorter)</option>
+                <option value="short">Short — as long as the narration</option></select></label>
+              <label class="ed-check"><input type="checkbox" id="skCaptions" checked> Captions — words light up as they are spoken</label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="skTrack"><div class="fill" id="skFill"></div></div>
+              <div class="ed-status" id="skStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="skStart">2 · Render video</button>
+                <button class="btn danger hidden" id="skCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="skDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="skEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="skPost">Post to TikTok</button>
+                  <button class="btn ghost sm" id="skShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
       </section>
     </main>
 
@@ -1055,6 +1114,7 @@
   <script src="accounts.js"></script>
   <script src="smartcut.js"></script>
   <script src="story.js"></script>
+  <script src="stickman.js"></script>
   <script src="sync.js"></script>
 </body>
 </html>
