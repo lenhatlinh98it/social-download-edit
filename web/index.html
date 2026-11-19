@@ -819,6 +819,9 @@
                 <option value="short">Short — as long as the narration (aim for ~30 s)</option></select></label>
               <label class="ed-check" title="Up to 1 scene in 4 shows real footage from Pixabay (free, commercial use) between the pictures of the character"><input type="checkbox" id="stStock" checked> Stock footage between the pictures (Pixabay)</label>
               <label class="ed-check" title="Flow draws every picture 1-4 more times, a split second later (calm scenes few and slow, action scenes more and fast), and the video plays the drawings in a loop - the Flow step takes a lot longer"><input type="checkbox" id="stSceneMotion" checked> Scene motion — 1-4 more Flow drawings per scene (more for action and long scenes), looped</label>
+              <label class="ed-field" title="Scene motion draws this many scenes at once, each in its own Flow tab. More tabs is faster; if Flow reports unusual activity, use fewer.">Scene motion: scenes at once<select id="stFlowTabs">
+                <option value="1">1 — one scene at a time</option><option value="2">2 tabs</option>
+                <option value="3">3 tabs</option><option value="4">4 tabs</option></select></label>
               <label class="ed-check" title="Flow draws 1-3 extra pictures (eyes closed, mouth open) for up to 6 scenes with a big face - the Flow step takes a few minutes longer"><input type="checkbox" id="stAnimate"> Faces blink &amp; talk (extra Flow pictures)</label>
               <label class="ed-check"><input type="checkbox" id="stCaptions" checked> Captions — words light up as they are spoken</label>
               <label class="ed-field">Captions on the screen<select id="stCaptionPos">

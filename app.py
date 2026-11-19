@@ -2049,7 +2049,8 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True, "length": "long", "animate": False, "sceneMotion": True, "captionPos": "middle"}
+                      "stock": True, "length": "long", "animate": False, "sceneMotion": True, "captionPos": "middle",
+                      "flowTabs": 3}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2677,13 +2678,18 @@ class Api:
     def _story_motion(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
         """Scene motion: Flow draws every picture scene 1-4 more times, "a split second later" - few for a calm
         scene, more for action or a long scene (story.motion_level / motion_extra) - and the render loops the drawings.
-        Never stops the story: a scene whose drawings fail stays still."""
-        todo = [i for i, s in enumerate(scenes) if not s.get("stock")]
+        `flowTabs` scenes at a time, each in its own Flow tab, drawn side by side; a scene whose tab fails is tried
+        again on its own (with the minute's wait on "unusual activity"). Never stops the story: a scene whose drawings
+        fail stays still."""
         os.makedirs(os.path.join(folder, "images", "motion"), exist_ok=True)
-        for k, i in enumerate(todo):
-            if cancel():
-                break
-            s = scenes[i]
+
+        def fresh(rel, src):  # drawn from this very picture
+            p = os.path.join(folder, rel)
+            return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
+        work = []  # (scene index, its picture, the drawing files, the jobs still to draw, level)
+        for i, s in enumerate(scenes):
+            if s.get("stock"):
+                continue
             s.pop("motion", None)
             src = os.path.join(folder, s["original"])
             name = os.path.splitext(os.path.basename(s["original"]))[0]
@@ -2692,17 +2698,48 @@ class Api:
             tag = {"calm": "c", "action": "a"}.get(level, "")  # "normal" keeps the names drawings had before
             files = [os.path.join("images", "motion", f"{name}_{tag}{n}.jpg") for n in range(1, extra + 1)]
             steps = [f"{self.MOTION_WHEN[n]}: {self.MOTION_LOOK[level]}" for n in range(extra)]
-
-            def fresh(rel):  # drawn from this very picture
-                p = os.path.join(folder, rel)
-                return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
-            jobs = [(self.MOTION_KEEP + step, os.path.join(folder, f)) for f, step in zip(files, steps) if not fresh(f)]
-            progress(f"Scene motion: scene {i + 1}, {level}, {extra + 1} drawings ({k + 1}/{len(todo)})…", None)
-            self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}")
-            if all(fresh(f) for f in files):
-                s["motion"] = files
+            jobs = [(self.MOTION_KEEP + step, os.path.join(folder, f)) for f, step in zip(files, steps)
+                    if not fresh(f, src)]
+            work.append((i, src, files, jobs, level))
+        tabs = max(1, min(4, int(opts.get("flowTabs") or 1)))
+        todo = [w for w in work if w[3]]
+        if todo and len(work) > len(todo):
+            log(f"Scene motion: {len(work) - len(todo)} scene(s) already drawn")
+        if todo:
+            log(f"Scene motion: {len(todo)} scene(s), {tabs} at a time")
+        for k in range(0, len(todo), tabs):
+            if cancel():
+                break
+            part = todo[k:k + tabs]
+            names = ", ".join(str(i + 1) for i, *_ in part)
+            progress(f"Scene motion: scene{'s' if len(part) > 1 else ''} {names} ({k + len(part)}/{len(todo)})…", None)
+            failed = {g: "" for g in range(len(part))}
+            if tabs > 1:
+                try:
+                    with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as sess:
+                        failed = sess.flow_pictures_tabs([(src, jobs) for _, src, _, jobs, _ in part],
+                                                         hires=opts.get("hires", True))
+                except labs.Cancelled:
+                    raise
+                except Exception as ex:  # noqa: BLE001 - Chrome / Flow trouble: every scene of the group, one by one
+                    log(f"Scene motion: the tabs stopped ({str(ex)[:120]}) - drawing these scenes one by one")
+                for g, why in failed.items():
+                    if why:
+                        log(f"Scene motion: scene {part[g][0] + 1} again on its own ({why[:100]})")
+            for g in failed:  # one by one: what the tabs did not draw (or every scene, with one tab)
+                i, src, files, jobs, _ = part[g]
+                if cancel():
+                    break
+                self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}")
+            for i, src, files, _, _ in part:
+                if all(fresh(f, src) for f in files):
+                    scenes[i]["motion"] = files
             save()
-        log(f"Scene motion: {sum(1 for s in scenes if s.get('motion'))} of {len(todo)} picture scenes move")
+        for i, src, files, jobs, _ in work:
+            if not jobs:
+                scenes[i]["motion"] = files
+        save()
+        log(f"Scene motion: {sum(1 for s in scenes if s.get('motion'))} of {len(work)} picture scenes move")
 
     def _story_anim(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
         """Faces that blink (and talk): Flow edits of the pictures with the biggest faces - eyes closed, and for a

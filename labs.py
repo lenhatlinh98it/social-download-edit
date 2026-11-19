@@ -584,6 +584,56 @@ class Session:
             self._direct_mode()
         return url, failed
 
+    def flow_pictures_tabs(self, groups, ratio="9:16", hires=True):
+        """Several pictures' edits at once: `groups` [(reference, [(prompt, dst)])], each in its own Flow project in
+        its own tab. Every tab's prompts are sent first, then each tab is waited on and saved, so Flow draws the
+        groups side by side. Returns {group index: error text} for the groups that did not finish (the caller tries
+        them again one by one); "unusual activity" stops the remaining tabs too."""
+        main = self.page
+        tabs, failed = {}, {}
+        try:
+            for g, (ref, jobs) in enumerate(groups):
+                self.check()
+                try:
+                    self.page = main.context.new_page()
+                    tabs[g] = self.page
+                    self.flow_open(None)
+                    self.flow_settings(ratio)
+                    for prompt, _ in jobs:
+                        self.flow_add_reference(ref)
+                        self.flow_submit(prompt)
+                    self.log(f"Flow tab {g + 1}/{len(groups)}: {len(jobs)} picture(s) started")
+                except LabsError as ex:
+                    failed[g] = str(ex)
+                    if "unusual activity" in str(ex):
+                        break
+            for g, page in tabs.items():
+                if g in failed:
+                    continue
+                self.check()
+                self.page = page
+                try:
+                    page.bring_to_front()
+                    self.flow_wait_idle()
+                    saved = self.flow_collect(groups[g][1], hires)
+                    missing = len(groups[g][1]) - len(saved)
+                    if missing:
+                        failed[g] = f"{missing} picture(s) did not come"
+                except LabsError as ex:
+                    failed[g] = str(ex)
+                    if "unusual activity" in str(ex):
+                        failed.update({k: str(ex) for k in tabs if k > g})
+                        break
+        finally:
+            for page in tabs.values():
+                try:
+                    page.close()
+                except PlaywrightError:
+                    pass
+            self.page = main
+        failed.update({g: "not started" for g in range(len(groups)) if g not in tabs and g not in failed})
+        return failed
+
     # ---------- AI Studio: narration ----------
     _VOICE_NAMES_JS = r"""() => {
         // the voice names listed in the speaker panel (right half of the page)
