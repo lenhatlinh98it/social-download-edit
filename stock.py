@@ -15,8 +15,10 @@ import urllib.request
 PIXABAY_VIDEOS = "https://pixabay.com/api/videos/"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
+SHARE = 0.25  # at most this share of the scenes shows stock footage: the moving pictures carry the video
+
 BROLL_PROMPT = """You edit a vertical biography / story video (TikTok, Shorts). Most scenes show an AI picture of the
-main character. To make the video feel alive, about 60% of the scenes should instead show real stock footage that
+main character (and the pictures move). For variety, about 1 scene in 4 - no more - should instead show real stock footage that
 illustrates what the narration says (a place, a crowd, an object, a moment) - footage that can be found on a free
 stock video site.
 
@@ -45,8 +47,8 @@ class StockError(Exception):
 
 
 def plan_broll(scenes, gemini_keys, log=lambda _m: None):
-    """{scene index: "query 1 | query 2 | query 3"} (specific to broad) for about half the scenes (Gemini, every key in
-    turn). {} when no key answers."""
+    """{scene index: "query 1 | query 2 | query 3"} (specific to broad) for at most a quarter of the scenes (Gemini,
+    every key in turn; extra picks are dropped, evenly). {} when no key answers."""
     import hashtags
     import story
     lines = "\n".join(f"{i + 1}: {s.get('text', '').strip()} | {s.get('visual', '').strip()[:160]}"
@@ -62,7 +64,12 @@ def plan_broll(scenes, gemini_keys, log=lambda _m: None):
                 if 2 <= n <= len(scenes) and qs:
                     out[n - 1] = " | ".join(dict.fromkeys(q for q in qs if q))
             hashtags.worked(i)
-            log(f"Stock footage: Gemini picked {len(out)} of {len(scenes)} scenes")
+            limit = int(len(scenes) * SHARE + 0.5)
+            if len(out) > limit:  # keep picks spread over the video
+                keys = sorted(out)
+                keep = {keys[round(k * (len(keys) - 1) / max(limit - 1, 1))] for k in range(limit)} if limit else set()
+                out = {k: v for k, v in out.items() if k in keep}
+            log(f"Stock footage: {len(out)} of {len(scenes)} scenes")
             return out
         except Exception as ex:  # noqa: BLE001 - busy, out of requests, bad JSON: next key / model
             log(f"Stock footage plan: Gemini {model} failed ({type(ex).__name__})")

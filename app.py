@@ -2772,7 +2772,7 @@ class Api:
         return {"path": dst, "duration": res["duration"]}
 
     def _story_stock(self, folder, scenes, old, key, progress, log, save):
-        """Real footage (Pixabay) for about half the scenes, between the pictures of the character. Gemini picks the
+        """Real footage (Pixabay) for at most a quarter of the scenes, between the pictures of the character. Gemini picks the
         scenes and the searches once; the clips are kept in the project and reused while a scene's search is the same."""
         before = {s.get("text"): s for s in old.get("scenes") or []}
         for s in scenes:
