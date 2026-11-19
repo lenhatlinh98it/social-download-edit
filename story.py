@@ -408,17 +408,59 @@ def _scene_still(project_dir, s):
                             "render the story again")
 
 
-class Frames:
-    """A scene drawn three times by Flow (the picture and two "a split second later" edits), played picture, +1, +2,
-    +1, ... at 5 drawings a second like hand-drawn animation."""
-    RATE = 5
+# how much a scene moves: Flow draws `extra` more pictures of it ("a split second later"), the render loops them at
+# `rate` drawings a second, cross-fading over the last `blend` share of each drawing (0 = hard cuts, snappy action)
+MOTION = {"calm": {"extra": 1, "rate": 2.5, "blend": .7},
+          "normal": {"extra": 2, "rate": 4, "blend": .4},
+          "action": {"extra": 4, "rate": 6, "blend": 0.0}}
+_ACTION = re.compile(r"\b(run|runs|running|ran|fight\w*|battle\w*|war|attack\w*|explo\w*|blast\w*|fire|flames?|burn\w*|"
+                     r"storm\w*|crash\w*|chas\w*|danc\w*|jump\w*|fall\w*|fell|shout\w*|scream\w*|rush\w*|flee\w*|"
+                     r"wave|waves|rain|lightning|smoke|charg\w*|swing\w*|throw\w*|punch\w*|race|racing|gallop\w*|"
+                     r"sink\w*|erupt\w*|collaps\w*|riot|celebrat\w*|cheer\w*|blown|shockwave|trembl\w*|shak\w*|"
+                     r"stumbl\w*|smash\w*|shatter\w*|flying|debris|struggl\w*)\b", re.I)
+_CALM = re.compile(r"\b(sit|sits|sitting|seated|stand|stands|standing|still|quiet\w*|calm\w*|stares?|staring|gaz\w*|"
+                   r"looks?|looking|thinks?|thinking|sleep\w*|asleep|portrait|close-up|reads?|reading|writes?|writing|"
+                   r"waits?|waiting|alone|silent\w*|lies|lying|map|letter|document|desk|huddl\w*|podium)\b", re.I)
 
-    def __init__(self, base, edits):
+
+def motion_level(scene):
+    """calm / normal / action: the planner's pick, else read from the scene's words."""
+    if scene.get("motionLevel") in MOTION:
+        return scene["motionLevel"]
+    words = f"{scene.get('visual') or ''} {scene.get('text') or ''}"
+    action, calm = len(_ACTION.findall(words)), len(_CALM.findall(words))
+    return "action" if action > calm else "calm" if calm > action else "normal"
+
+
+def motion_extra(scene, level):
+    """How many more drawings Flow makes: a long calm / normal scene gets one more, so its loop does not repeat as
+    often (the narration reads ~2.9 words a second)."""
+    extra = MOTION[level]["extra"]
+    if level != "action" and len((scene.get("text") or "").split()) / 2.9 > 5:
+        extra += 1
+    return extra
+
+
+class Frames:
+    """A scene drawn 2-5 times by Flow (the picture and its "a split second later" edits), played back and forth
+    (0, 1, 2, 1, 0, ...) like hand-drawn animation; calm scenes slowly and cross-faded, action scenes fast."""
+
+    def __init__(self, base, edits, level="normal"):
         self.frames = [base] + [_align_edit(base, e) for e in edits]
-        self.order = [0, 1, 2, 1] if len(self.frames) > 2 else [0, 1]
+        n = len(self.frames)
+        self.order = list(range(n)) + list(range(n - 2, 0, -1)) if n > 2 else [0, 1]
+        m = MOTION.get(level) or MOTION["normal"]
+        self.rate, self.blend = m["rate"], m["blend"]
 
     def at(self, lt):
-        return self.frames[self.order[int(max(lt, 0) * self.RATE) % len(self.order)]]
+        pos = max(lt, 0) * self.rate
+        k = int(pos)
+        a = self.frames[self.order[k % len(self.order)]]
+        w = (pos - k - (1 - self.blend)) / self.blend if self.blend else 0
+        if w <= 0:
+            return a
+        b = self.frames[self.order[(k + 1) % len(self.order)]]
+        return cv2.addWeighted(a, 1 - w, b, w, 0)
 
 
 def _align_edit(base, img):
@@ -600,9 +642,9 @@ def _esc(text):
     return text.replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
-def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=None):
-    """`keys`: start times of key words - then the captions are 1-2 big words in the middle, key words in gold
-    (the dynamic look); without it, groups at the bottom with each word lighting up as it is spoken."""
+def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=None, place="middle"):
+    """`keys`: start times of key words - then the captions are 1-2 big words, key words in gold (the dynamic look);
+    without it, groups with each word lighting up as it is spoken. `place`: top / middle / bottom of the frame."""
     ev = []
     for i, s in enumerate(scenes):
         a, b = starts[i], starts[i + 1] if i + 1 < len(scenes) else total
@@ -620,7 +662,7 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=Non
             ev.append(f"Dialogue: 1,{_t(a)},{_t(b)},HudR,,0,0,0,,{POP if hud['right'] != old.get('right') else ''}{_esc(hud['right'])}")
         if s.get("pop"):
             # with the captions in the middle (keys), the pop goes higher up so the two never cover each other
-            at = rf"\pos({W // 2},{int(H * 0.32)})" if captions and keys is not None else ""
+            at = rf"\pos({W // 2},{int(H * 0.32)})" if captions and place == "middle" else ""
             ev.append(f"Dialogue: 3,{_t(a)},{_t(min(b, a + 1.1))},Pop,,0,0,0,,"
                       r"{\fscx40\fscy40\t(0,180,\fscx115\fscy115)\t(180,320,\fscx100\fscy100)\fad(0,250)"
                       + at + "}" + _esc(s["pop"]))
@@ -638,15 +680,17 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=Non
                                 for k, (_, _, w) in enumerate(g))
                 ev.append(f"Dialogue: 1,{_t(ws)},{_t(we)},Cap,,0,0,0,,{POP if wi == 0 else ''}{text}")
     k = W / 1080
+    # top: below the big title and the counter; bottom: above TikTok's caption and buttons
+    al, mv = {"top": (8, int(560 * k)), "bottom": (2, int(300 * k))}.get(place, (5, 0))
     style = ("Style: {name},{font},{size},&H00{color},&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,{sp},0,1,"
              "{ol},{sh},{al},{ml},{ml},{mv},1")
     styles = [
         style.format(name="HudL", font="Impact", size=int(118 * k), color="FFFFFF", sp=2, ol=8, sh=4, al=7, ml=int(70 * k), mv=int(110 * k)),
         style.format(name="HudR", font="Impact", size=int(96 * k), color="28C8FF", sp=2, ol=8, sh=4, al=9, ml=int(70 * k), mv=int(122 * k)),
-        style.format(name="Cap", font="Arial Black", size=int(84 * k), color="FFFFFF", sp=0, ol=8, sh=4, al=2, ml=int(70 * k), mv=int(300 * k)),
+        style.format(name="Cap", font="Arial Black", size=int(84 * k), color="FFFFFF", sp=0, ol=8, sh=4, al=al, ml=int(70 * k), mv=mv),
         style.format(name="Pop", font="Impact", size=int(150 * k), color="28C8FF", sp=3, ol=10, sh=6, al=5, ml=int(60 * k), mv=0),
         style.format(name="Title", font="Impact", size=int(128 * k), color="FFFFFF", sp=2, ol=9, sh=5, al=8, ml=int(60 * k), mv=int(230 * k)),
-        style.format(name="Mid", font="Arial Black", size=int(96 * k), color="FFFFFF", sp=0, ol=9, sh=5, al=5, ml=int(60 * k), mv=0),
+        style.format(name="Mid", font="Arial Black", size=int(96 * k), color="FFFFFF", sp=0, ol=9, sh=5, al=al, ml=int(60 * k), mv=mv),
     ]
     head = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
             "[V4+ Styles]",
@@ -701,7 +745,7 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
                 edits = [read_image(p) for p in paths]
                 if s.get("image") != s.get("original"):  # the picture had its corner mark removed: so do the edits
                     edits = [remove_corner_mark(e)[0] for e in edits]
-                srcs[i] = Frames(imgs[i], edits)
+                srcs[i] = Frames(imgs[i], edits, motion_level(s))
         if any(isinstance(x, Frames) for x in srcs):
             log(f"{sum(1 for x in srcs if isinstance(x, Frames))} scenes move")
         env = None
@@ -725,10 +769,11 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
             dyn = Dynamic(scenes, srcs, spots, starts, total, words, W, H)
             dyn.sound(os.path.join(workdir, "sfx.wav"), total)
             write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total,
-                      caption_groups(words, total, starts[1:], size=2), W, H, opts.get("captions", True), key_words(words))
+                      caption_groups(words, total, starts[1:], size=2), W, H, opts.get("captions", True), key_words(words),
+                      opts.get("captionPos") or "middle")
         else:
             write_ass(os.path.join(workdir, "text.ass"), scenes, starts, total, caption_groups(words, total, starts[1:]),
-                      W, H, opts.get("captions", True))
+                      W, H, opts.get("captions", True), place=opts.get("captionPos") or "bottom")
         label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
         music = project.get("music")
         cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
@@ -806,7 +851,8 @@ PLAN_PROMPT = """You are the storyboard artist of a vertical animated story vide
 The main character is {name}: {description}
 
 Split the narration below into scenes and answer with JSON only:
-{{"scenes": [{{"text": "...", "visual": "...", "title": "", "hud": null, "pop": "", "transition": "cut"}}]}}
+{{"scenes": [{{"text": "...", "visual": "...", "title": "", "hud": null, "pop": "", "transition": "cut",
+  "motionLevel": "normal"}}]}}
 
 Rules:
 - "text": the narration of the scene, copied EXACTLY as written, every word, in order. Together the scenes must
@@ -817,6 +863,9 @@ Rules:
   optionally on the last scene (a short call to action). Empty elsewhere.
 {counter}- "pop": a short burst word like "LEVEL UP!" on at most 3 big milestone scenes, else "".
 - "transition": "whip" when the story jumps in time or place, else "cut".
+- "motionLevel": how much moves in the picture - "calm" (people sit, stand, talk, think; a still place),
+  "normal" (some gestures, walking, things moving a little) or "action" (running, fighting, explosions, storms,
+  crowds, anything fast).
 
 Narration:
 {script}"""
@@ -853,7 +902,8 @@ def _clean_scenes(raw, script):
         scenes.append({"text": text, "visual": str(s.get("visual") or text).strip(),
                        "title": str(s.get("title") or "").strip()[:60], "hud": hud,
                        "pop": str(s.get("pop") or "").strip()[:16],
-                       "transition": "whip" if s.get("transition") == "whip" else "cut"})
+                       "transition": "whip" if s.get("transition") == "whip" else "cut",
+                       "motionLevel": s.get("motionLevel") if s.get("motionLevel") in MOTION else ""})
     # the narration must survive the split word for word, or the timing breaks: else fall back to sentences
     if _tokens(" ".join(s["text"] for s in scenes)) != _tokens(script):
         return None

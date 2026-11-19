@@ -2049,7 +2049,7 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True, "length": "long", "animate": False, "sceneMotion": True}
+                      "stock": True, "length": "long", "animate": False, "sceneMotion": True, "captionPos": "middle"}
 
     def _story_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Story video")
@@ -2548,7 +2548,7 @@ class Api:
         project = {"title": title, "character": slug, "narration": narration, "voice": "voice.wav", "voiceName": opts["voice"],
                    "music": music, "musicPrompt": opts["musicPrompt"], "flowProject": old.get("flowProject"),
                    "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22, "motion": opts["motion"],
-                               "minLength": 62 if opts["length"] == "long" else 0},
+                               "minLength": 62 if opts["length"] == "long" else 0, "captionPos": opts["captionPos"]},
                    "scenes": scenes}
 
         def save():
@@ -2664,16 +2664,20 @@ class Api:
     MOTION_KEEP = ("Edit the reference picture into the next frame of a hand-drawn animation. Keep exactly the same "
                    "drawing style, line art, colors, lighting, framing and camera angle, the same background, and "
                    "every character's face, body and clothes. Nothing is added or removed. ")
-    MOTION_STEPS = ("A split second later: the characters' heads, arms and hands move slightly as they keep doing "
-                    "what they are doing, and loose things (papers, smoke, sparks, rain, clouds, lightning, flames, "
-                    "water, leaves) shift a little.",
-                    "A moment later: the same movements continue a little further than a small step, heads, arms and "
-                    "hands clearly in a slightly different position, loose things (papers, smoke, sparks, rain, "
-                    "clouds, lightning, flames, water, leaves) moved on.")
+    MOTION_WHEN = ("A split second later", "A moment later, a little further than a small step",
+                   "A moment after that, further still", "Later still, the furthest along")
+    MOTION_LOOK = {
+        "calm": "only tiny, natural movements: the characters breathe, blink, their hair and clothes stir, light and "
+                "smoke drift softly. Bodies stay in place.",
+        "normal": "the characters' heads, arms and hands move as they keep doing what they are doing, and loose things "
+                  "(papers, smoke, sparks, rain, clouds, lightning, flames, water, leaves) shift.",
+        "action": "the action goes on: bodies, arms and legs move clearly as they keep doing what they are doing, and "
+                  "flying things (dust, sparks, debris, water, smoke, flames) move along fast."}
 
     def _story_motion(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
-        """Scene motion: Flow draws every picture scene twice more, "a split second later", and the render plays the
-        three drawings in a loop. Never stops the story: a scene whose drawings fail stays still."""
+        """Scene motion: Flow draws every picture scene 1-4 more times, "a split second later" - few for a calm
+        scene, more for action or a long scene (story.motion_level / motion_extra) - and the render loops the drawings.
+        Never stops the story: a scene whose drawings fail stays still."""
         todo = [i for i, s in enumerate(scenes) if not s.get("stock")]
         os.makedirs(os.path.join(folder, "images", "motion"), exist_ok=True)
         for k, i in enumerate(todo):
@@ -2683,14 +2687,17 @@ class Api:
             s.pop("motion", None)
             src = os.path.join(folder, s["original"])
             name = os.path.splitext(os.path.basename(s["original"]))[0]
-            files = [os.path.join("images", "motion", f"{name}_{n}.jpg") for n in (1, 2)]
+            level = story.motion_level(s)
+            extra = story.motion_extra(s, level)
+            tag = {"calm": "c", "action": "a"}.get(level, "")  # "normal" keeps the names drawings had before
+            files = [os.path.join("images", "motion", f"{name}_{tag}{n}.jpg") for n in range(1, extra + 1)]
+            steps = [f"{self.MOTION_WHEN[n]}: {self.MOTION_LOOK[level]}" for n in range(extra)]
 
             def fresh(rel):  # drawn from this very picture
                 p = os.path.join(folder, rel)
                 return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
-            jobs = [(self.MOTION_KEEP + step, os.path.join(folder, f)) for f, step in zip(files, self.MOTION_STEPS)
-                    if not fresh(f)]
-            progress(f"Scene motion: scene {i + 1} ({k + 1}/{len(todo)})…", None)
+            jobs = [(self.MOTION_KEEP + step, os.path.join(folder, f)) for f, step in zip(files, steps) if not fresh(f)]
+            progress(f"Scene motion: scene {i + 1}, {level}, {extra + 1} drawings ({k + 1}/{len(todo)})…", None)
             self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}")
             if all(fresh(f) for f in files):
                 s["motion"] = files

@@ -13,6 +13,7 @@ function stOpts() {
     captions: $("#stCaptions").checked, counter: $("#stCounter").checked, removeMark: $("#stRemoveMark").checked,
     hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
     stock: $("#stStock").checked, length: $("#stLength").value, animate: $("#stAnimate").checked, sceneMotion: $("#stSceneMotion").checked,
+    captionPos: $("#stCaptionPos").value,
   };
 }
 
@@ -46,6 +47,9 @@ function stSceneHtml(s, i) {
       <div class="st-hud"><input data-k="hudL" placeholder="DAY 1" value="${esc(hud.left || "")}"><input data-k="hudR" placeholder="LV.1" value="${esc(hud.right || "")}"><input data-k="hudB" placeholder="0.1" value="${hud.bar ?? ""}"></div>
       <input data-k="pop" placeholder="Pop word (LEVEL UP!)" value="${esc(s.pop || "")}">
       <select data-k="transition"><option value="cut"${s.transition === "whip" ? "" : " selected"}>Cut</option><option value="whip"${s.transition === "whip" ? " selected" : ""}>Whip</option></select>
+      <select data-k="motionLevel" title="Scene motion: how many drawings Flow makes and how fast they loop">${
+        [["", "Motion: auto"], ["calm", "Calm · 2 drawings, slow"], ["normal", "Normal · 3 drawings"], ["action", "Action · 5 drawings, fast"]]
+          .map(([v, l]) => `<option value="${v}"${(s.motionLevel || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
     </div>
     <button class="icon-btn" data-a="del" title="Remove this scene">${ROW_ICONS.remove || "✕"}</button>
   </div>`;
@@ -64,6 +68,7 @@ function stReadScene(row) {
   s.title = v("title").trim().replace(/\s*\/\s*/g, "\n");
   s.pop = v("pop").trim();
   s.transition = v("transition");
+  s.motionLevel = v("motionLevel");
   const bar = parseFloat(v("hudB"));
   s.hud = v("hudL").trim() || v("hudR").trim()
     ? { left: v("hudL").trim(), right: v("hudR").trim(), bar: Number.isFinite(bar) ? Math.min(Math.max(bar, 0), 1) : null } : null;
@@ -156,6 +161,7 @@ async function stLoad() {
     $("#stLength").value = o.length || "long";
     $("#stAnimate").checked = !!o.animate;
     $("#stSceneMotion").checked = o.sceneMotion !== false;
+    $("#stCaptionPos").value = o.captionPos || "middle";
     st.profile = o.profile;
     st.ready = true;
   }
@@ -225,7 +231,7 @@ $("#stMusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();
   if (res.ok) { st.musicFile = res.path; stRender(); }
 });
-["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock", "#stLength", "#stAnimate", "#stSceneMotion"]
+["#stProfile", "#stVoice", "#stVoiceStyle", "#stMusicPrompt", "#stCaptions", "#stCounter", "#stRemoveMark", "#stHires", "#stMotion", "#stStock", "#stLength", "#stAnimate", "#stSceneMotion", "#stCaptionPos"]
   .forEach((id) => $(id).addEventListener("change", () => api.story_save(stOpts())));
 
 /* ---------- step 3: render ---------- */
