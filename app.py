@@ -2049,7 +2049,7 @@ class Api:
                       "motivational background music for a storytelling video, building toward a triumphant ending. "
                       "Clean mix, smooth highs.", "musicFile": "", "captions": True, "counter": True,
                       "removeMark": True, "hires": True, "character": "", "motion": "dynamic",
-                      "stock": True, "length": "long", "animate": False, "sceneMotion": True, "captionPos": "middle",
+                      "stock": True, "length": "long", "sceneMotion": True, "captionPos": "middle",
                       "flowTabs": 3}
 
     def _story_root(self):
@@ -2627,19 +2627,7 @@ class Api:
         save()
         if opts.get("sceneMotion"):
             self._story_motion(folder, scenes, root, profile, opts, progress, log, cancel, save)
-        if opts.get("animate"):
-            self._story_anim(folder, scenes, root, profile, opts, progress, log, cancel, save)
         return {"title": title, "folder": folder, "voice": voice, "opts": opts}
-
-    ANIM_MAX = 6  # scenes with a face that blinks (the biggest faces); a face this big or more also talks
-    ANIM_TALK = 0.25
-    ANIM_KEEP = ("Edit the reference picture. Keep everything exactly the same: the same drawing style, line art, "
-                 "framing, pose, head position, colors, lighting, clothes and background. Change only this: ")
-    ANIM_EDITS = {"eyes": "the main character's eyes are fully closed, relaxed eyelids, as in the middle of a blink.",
-                  "mouth1": "the main character's mouth is slightly open as if saying a word, a small dark gap between "
-                            "the lips.",
-                  "mouth2": "the main character's mouth is open wide as if speaking loudly, a little of the teeth "
-                            "showing."}
 
     def _flow_edits(self, src, jobs, root, profile, opts, log, cancel, what):
         """Flow edits of the picture `src` ([(prompt, dst)]), in a new Flow project. "Unusual activity" is tried again
@@ -2740,52 +2728,6 @@ class Api:
                 scenes[i]["motion"] = files
         save()
         log(f"Scene motion: {sum(1 for s in scenes if s.get('motion'))} of {len(work)} picture scenes move")
-
-    def _story_anim(self, folder, scenes, root, profile, opts, progress, log, cancel, save):
-        """Faces that blink (and talk): Flow edits of the pictures with the biggest faces - eyes closed, and for a
-        close face the mouth half open and open. The render pastes them only where they differ. Never stops the
-        story: a scene whose edits fail just stays still."""
-        try:
-            yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
-        except OSError as ex:
-            log(f"Faces: no face model ({ex}) - no blinking")
-            return
-        found = []
-        for i, s in enumerate(scenes):
-            s.pop("anim", None)
-            if s.get("stock") or s.get("motion"):  # a scene that moves already has its own drawings
-                continue
-            img = story.read_image(os.path.join(folder, s["original"]))
-            spot = story.face_spot(img, yunet) if img is not None else story.NO_FACE
-            if spot != story.NO_FACE and spot[2] >= 0.06:
-                found.append((float(spot[2]), i))
-        picked = sorted(found, reverse=True)[:self.ANIM_MAX]
-        if not picked:
-            log("Faces: no scene has a face big enough to blink")
-            save()
-            return
-        os.makedirs(os.path.join(folder, "images", "anim"), exist_ok=True)
-        for k, (h, i) in enumerate(sorted(picked, key=lambda p: p[1])):
-            s = scenes[i]
-            src = os.path.join(folder, s["original"])
-            name = os.path.splitext(os.path.basename(s["original"]))[0]
-            kinds = ["eyes"] + (["mouth1", "mouth2"] if h >= self.ANIM_TALK else [])
-            files = {kind: os.path.join("images", "anim", f"{name}_{kind}.jpg") for kind in kinds}
-
-            def fresh(rel):  # made from this very picture (a picture drawn again needs new edits)
-                p = os.path.join(folder, rel)
-                return os.path.isfile(p) and os.path.getmtime(p) >= os.path.getmtime(src)
-            jobs = [(self.ANIM_KEEP + self.ANIM_EDITS[kind], os.path.join(folder, files[kind]))
-                    for kind in kinds if not fresh(files[kind])]
-            progress(f"Faces that blink: scene {i + 1} ({k + 1}/{len(picked)})…", None)
-            self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Faces: scene {i + 1}")
-            if fresh(files["eyes"]):
-                s["anim"] = {"eyes": files["eyes"]}
-                if all(fresh(files.get(m, "")) for m in ("mouth1", "mouth2")) and "mouth1" in files:
-                    s["anim"]["mouths"] = [files["mouth1"], files["mouth2"]]
-            save()
-        log(f"Faces: {sum(1 for s in scenes if s.get('anim'))} scene(s) blink, "
-            f"{sum(1 for s in scenes if (s.get('anim') or {}).get('mouths'))} talk")
 
     def _story_finish(self, ctx, progress, log, cancel):
         """The local part of a story: time the scenes on the narration (Whisper) and render the video."""

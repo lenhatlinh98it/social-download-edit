@@ -117,7 +117,6 @@ Owner edition. In **Editor → Story**, a script becomes a 9:16 animated story w
    - Music: none, a track made in Flow Music, or your own file. It is ducked under the voice and keeps playing to the end.
    - Each remaining scene is drawn in Flow with the character sheet attached — only the scenes that show a picture, since the stock footage is chosen first. The sheet is uploaded once per Flow project and picked again for later scenes. Flow's corner mark is removed.
    - **Scene motion** (on by default): Flow draws every picture twice more, "a split second later", and the video plays the three drawings in a loop (5 a second), so characters and things move like hand-drawn animation. The drawings are lined up and relit to match the picture.
-   - **Faces blink & talk** (optional): for up to 6 scenes with a big face (not those that already move), Flow draws the eyes closed and, for a close face, the mouth half open and open; the face blinks every few seconds and the mouth follows the narration.
    - **Motion**: *Dynamic* cuts each scene into wide / medium / close shots framed on the face, with zoom punches and a shake on key words (numbers, names), whip pans, light leaks, dust and grain; *Simple* is one slow zoom per scene.
    - **Length**: *Over 1 minute* always gives at least 1:02 (the last scene holds on, with the music, when the narration is shorter); *Short* follows the narration.
    - Scenes are timed on the narration with Whisper, then rendered with captions (1–2 big words at a time in Dynamic, key words in gold), the counter and the transitions, at -14 LUFS.
@@ -199,7 +198,7 @@ Stored under `%USERPROFILE%\.yt-shorts-downloader\` (not in this repo):
 
 `settings.json`, `saved.json`, `downloaded.json`, `accounts.json`, `edit_presets.json`, `tiktok_posts.json`, `research_cache.json`, `logs.jsonl`, Facebook / Douyin / Instagram login sessions, the in-app yt-dlp engine update, Smart cut models (`models\`) and analysis cache (`smartcut_cache\`), and Story screenshots taken when a Google step fails (`story_shots\`).
 
-Story videos and their character library are saved in the download folder: `<download folder>\Story video\` (`Characters\` holds each character's sheet; each story folder has `images\original`, `images\clean`, `images\motion`, `images\anim` and `stock\`).
+Story videos and their character library are saved in the download folder: `<download folder>\Story video\` (`Characters\` holds each character's sheet; each story folder has `images\original`, `images\clean`, `images\motion` and `stock\`).
 
 ## Build a `.exe` (optional)
 
@@ -230,7 +229,7 @@ Every module of the app is compiled to a `.pyd` with [Nuitka](https://nuitka.net
 | `app.py` | Backend and pywebview window |
 | `editor.py` | ffmpeg pipeline (crop, color, text/logo, music, presets, merge) |
 | `smartcut.py` | Smart cut: transcription, scene/motion scan, series and moment picking, face / action reframe, captions, render |
-| `story.py` | Story video: scene planning, corner-mark removal, scene timing, captions, counter, Dynamic camera, scene motion and blinking faces, render |
+| `story.py` | Story video: scene planning, corner-mark removal, scene timing, captions, counter, Dynamic camera, scene motion, render |
 | `stock.py` | Stock footage for Story video: Gemini picks scenes and searches, Pixabay search and download |
 | `labs.py` | Drives Google Flow, AI Studio and Flow Music in a Chrome Portable profile (CDP) |
 | `hashtags.py` | Gemini hashtag suggestions for TikTok captions |
