@@ -2074,6 +2074,8 @@ class Api:
         return out
 
     def _story_character(self, slug):
+        if slug == story.NO_CHARACTER:  # scenes only: no sheet, nobody to keep the same
+            return None, {}
         folder = os.path.join(self._story_root(), "Characters", slug)
         with open(os.path.join(folder, "character.json"), encoding="utf-8") as f:
             return folder, json.load(f)
@@ -2521,7 +2523,7 @@ class Api:
         ffmpeg, ffprobe = self._tools()
         root, profile = self._story_profile(opts)
         char_dir, char = self._story_character(slug)
-        sheet = os.path.join(char_dir, char["sheet"])
+        refs = [os.path.join(char_dir, char["sheet"])] if char_dir else []
         style = char.get("style") or opts.get("artStyle") or story.DEFAULT_STYLE
         folder = os.path.join(self._story_root(), safe_name(title, fallback="Story", limit=80))
         os.makedirs(os.path.join(folder, "images", "original"), exist_ok=True)
@@ -2606,11 +2608,11 @@ class Api:
                     if done[0]:
                         log(f"Continuing: {done[0]} of {total} pictures are already done")
                     progress(f"Pictures {done[0]}/{total}…", 0.15 + 0.55 * done[0] / total)
-                    _, failed = s.flow_pictures(jobs, [sheet], project.get("flowProject"), hires=opts.get("hires", True),
+                    _, failed = s.flow_pictures(jobs, refs, project.get("flowProject"), hires=opts.get("hires", True),
                                                 on_picture=picture, on_project=flow_project)
                     if failed:
                         log(f"{len(failed)} picture(s) failed - trying them once more")
-                        _, failed = s.flow_pictures(failed, [sheet], project["flowProject"], hires=opts.get("hires", True),
+                        _, failed = s.flow_pictures(failed, refs, project["flowProject"], hires=opts.get("hires", True),
                                                     on_picture=picture, on_project=flow_project)
                     if failed:
                         raise RuntimeError(f"Flow could not draw {len(failed)} scene(s). Change their description and "

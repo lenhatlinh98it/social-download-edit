@@ -757,9 +757,10 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
 
 # ---------- planning: script -> scenes (Gemini, local Ollama when Gemini fails) ----------
 DEFAULT_STYLE = "2D hand-drawn cartoon, clean bold outlines, flat colors with soft shading"
+NO_CHARACTER = "__none__"  # the character choice for a video without a main character (space, nature, facts...)
 
 PLAN_PROMPT = """You are the storyboard artist of a vertical animated story video (TikTok / Shorts, 9:16).
-The main character is {name}: {description}
+{cast}
 
 Split the narration below into scenes and answer with JSON only:
 {{"scenes": [{{"text": "...", "visual": "...", "title": "", "hud": null, "pop": "", "transition": "cut",
@@ -768,7 +769,7 @@ Split the narration below into scenes and answer with JSON only:
 Rules:
 - "text": the narration of the scene, copied EXACTLY as written, every word, in order. Together the scenes must
   contain the whole narration. Cut at sentence ends; 1-2 short sentences per scene (2-5 seconds when spoken).
-- "visual": one sentence describing the picture: what {name} does, where, the expression, the camera shot
+- "visual": one sentence describing the picture: {subject}, the camera shot
   (close-up, wide shot, low angle...) and the light. Keep places consistent across scenes. Never ask for text.
 - "title": only on the first scene (a 2-line hook in CAPITALS, lines separated by \n, max 5 words per line) and
   optionally on the last scene (a short call to action). Empty elsewhere.
@@ -828,8 +829,16 @@ def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=
 
     import hashtags
     import smartcut
-    prompt = PLAN_PROMPT.format(name=character.get("name") or "the hero", description=character.get("description") or "",
-                                counter=COUNTER_RULE if counter else "", script=script.strip())
+    if character:
+        name = character.get("name") or "the hero"
+        cast = f"The main character is {name}: {character.get('description') or ''}"
+        subject = f"what {name} does, where, the expression"
+    else:
+        cast = ("There is no main character: each scene shows what its narration talks about (places, objects, "
+                "nature, space, events, diagrams of ideas). People appear only when the narration is about them.")
+        subject = "what is shown and where, striking and easy to understand at a glance"
+    prompt = PLAN_PROMPT.format(cast=cast, subject=subject, counter=COUNTER_RULE if counter else "",
+                                script=script.strip())
     keys = hashtags.key_list(gemini_keys)
     refused = set()
     for i, key, model, _ in hashtags.attempts(keys):
@@ -877,6 +886,9 @@ def character_prompt(description, style=DEFAULT_STYLE):
 
 
 def scene_prompt(scene, character, style=DEFAULT_STYLE, ratio="9:16"):
+    if not character:  # no sheet to follow: the style alone keeps the scenes together
+        return (f"{style}. {'Vertical 9:16' if ratio == '9:16' else 'Horizontal 16:9'} frame, cinematic composition, "
+                f"striking and detailed, no text, no letters. Shot: {scene['visual'].rstrip('.')}.")
     name = character.get("name") or "the hero"
     return (f"Use the same {style} style and the same character {name} from the character sheet. "
             f"{'Vertical 9:16' if ratio == '9:16' else 'Horizontal 16:9'} frame, cinematic composition, expressive, "

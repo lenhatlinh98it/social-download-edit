@@ -14,19 +14,32 @@ function stOpts() {
     hires: $("#stHires").checked, character: $("#stChar").value, motion: $("#stMotion").value,
     stock: $("#stStock").checked, length: $("#stLength").value, sceneMotion: $("#stSceneMotion").checked,
     captionPos: $("#stCaptionPos").value, flowTabs: Number($("#stFlowTabs").value),
+    artStyle: $("#stChar").value === NO_CHAR ? $("#stCharStyle").value.trim() : "",
   };
 }
+
+const NO_CHAR = "__none__";  // story.NO_CHARACTER: scenes only, no character sheet
 
 function stRenderChars() {
   const sel = $("#stChar");
   const cur = sel.value || st.character || "";
-  sel.innerHTML = `<option value="">＋ New character</option>` +
+  sel.innerHTML = `<option value="">＋ New character</option><option value="${NO_CHAR}">No character (scenes only)</option>` +
     st.chars.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("");
-  sel.value = st.chars.some((c) => c.slug === cur) ? cur : "";
+  sel.value = cur === NO_CHAR || st.chars.some((c) => c.slug === cur) ? cur : "";
   stShowChar();
 }
 
 function stShowChar() {
+  const none = $("#stChar").value === NO_CHAR;
+  $(".st-char-new").classList.toggle("no-char", none);
+  $("#stCharStyle").placeholder = none
+    ? "Picture style (optional), e.g. cinematic realistic space art — default: 2D hand-drawn cartoon"
+    : "Art style (optional) — default: 2D hand-drawn cartoon, bold outlines, flat colors";
+  if (none) {
+    $("#stCharImg").hidden = true;
+    $("#stCharStyle").value = st.artStyle || "";
+    return;
+  }
   const c = st.chars.find((x) => x.slug === $("#stChar").value);
   $("#stCharImg").hidden = !c || !c.url;
   if (c && c.url) $("#stCharImg").src = c.url;
@@ -147,6 +160,7 @@ async function stLoad() {
   if (!st.ready) {
     const o = res.opts;
     st.character = o.character;
+    st.artStyle = o.artStyle || "";
     $("#stVoice").value = o.voice;
     $("#stVoiceStyle").value = o.voiceStyle;
     $("#stMusicPrompt").value = o.musicPrompt;
@@ -183,6 +197,9 @@ async function stLoad() {
 
 /* ---------- step 1: character ---------- */
 $("#stChar").addEventListener("change", stShowChar);
+$("#stCharStyle").addEventListener("input", () => {
+  if ($("#stChar").value === NO_CHAR) st.artStyle = $("#stCharStyle").value;
+});
 $("#stCharMake").addEventListener("click", async () => {
   const res = await api.story_make_character($("#stCharName").value, $("#stCharDesc").value, $("#stCharStyle").value, stOpts());
   if (!res.ok) return toast("error", "Can't draw the character", res.error);
