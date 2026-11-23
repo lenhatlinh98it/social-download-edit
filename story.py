@@ -76,10 +76,12 @@ def _found_mark(img):
     return cv2.dilate(m, np.ones((7, 7), np.uint8), iterations=2)
 
 
-def _star_mask(w, h):
-    """The corner sparkle of Flow / Gemini 9:16 pictures sits at a fixed spot (measured on 21 pictures:
-    centre 0.9261 w, 0.9587 h, 0.0306 w across)."""
-    cx, cy, r = 0.9261 * w, 0.9587 * h, 0.0306 * w / 2 * 1.25
+def _star_mask(w, h, spot=None):
+    """The corner sparkle of Flow / Gemini 9:16 pictures sits at a fixed spot. `spot` (centre x, centre y, width)
+    as shares of the picture; by default the 2K pictures' spot (measured on 21 pictures: centre 0.9261 w, 0.9587 h,
+    0.0306 w across)."""
+    sx, sy, sw = spot or (0.9261, 0.9587, 0.0306)
+    cx, cy, r = sx * w, sy * h, sw * w / 2 * 1.25
     pts = [(cx + (r if k % 2 == 0 else r * 0.38) * math.cos(-math.pi / 2 + k * math.pi / 4),
             cy + (r if k % 2 == 0 else r * 0.38) * math.sin(-math.pi / 2 + k * math.pi / 4)) for k in range(8)]
     m = np.zeros((h, w), np.uint8)
@@ -87,10 +89,19 @@ def _star_mask(w, h):
     return cv2.dilate(m, np.ones((5, 5), np.uint8))
 
 
+# where the sparkle sits on 9:16 pictures: the 2K download (1536x2752), and the 1K one (768x1376, measured on 16
+# pictures: centre 0.8737 w, 0.9295 h, 0.0625 w across) - Flow falls back to 1K when the 2K download does not come
+STAR_SPOT_2K = (0.9261, 0.9587, 0.0306)
+STAR_SPOT_1K = (0.8737, 0.9295, 0.0625)
+
+
 def remove_corner_mark(img):
     """(picture without the corner sparkle, whether one was removed). The posts are labelled as AI-generated."""
     h, w = img.shape[:2]
-    mask = _star_mask(w, h) if abs(w / h - 9 / 16) < 0.02 else _found_mark(img)
+    if abs(w / h - 9 / 16) < 0.02:
+        mask = _star_mask(w, h, STAR_SPOT_1K if w < 1100 else STAR_SPOT_2K)
+    else:
+        mask = _found_mark(img)
     if mask is None:
         return img, False
     return cv2.inpaint(img, mask, 9, cv2.INPAINT_TELEA), True
@@ -647,6 +658,13 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
         log(f"The narration is {spoken:.1f} s: the last scene holds {total - spoken:.1f} s longer to reach {total:.0f} s"
             + (" - a longer script would look better" if total - spoken > 5 else ""))
     starts = scene_starts(scenes, words, total)
+    if total - spoken > 2.5 and scenes:
+        # a long hold on the last picture loses viewers: after the narration the video goes back to the hook's
+        # picture (no title), so the end flows into the start when TikTok plays it again
+        loop = {k: v for k, v in scenes[0].items() if k not in ("title", "pop", "hud")}
+        scenes = scenes + [{**loop, "text": "", "transition": "cut"}]
+        starts = starts + [max(spoken, starts[-1] + 1.0)]
+        log(f"After the narration the hook's picture comes back for {total - starts[-1]:.1f} s (a loop)")
     durs = [b - a for a, b in zip(starts, starts[1:] + [total])]
     log(f"{len(scenes)} scenes over {total:.1f} s")
 
@@ -771,8 +789,13 @@ Rules:
   contain the whole narration. Cut at sentence ends; 1-2 short sentences per scene (2-5 seconds when spoken).
 - "visual": one sentence describing the picture: {subject}, the camera shot
   (close-up, wide shot, low angle...) and the light. Keep places consistent across scenes. Never ask for text.
-- "title": only on the first scene (a 2-line hook in CAPITALS, lines separated by \n, max 5 words per line) and
-  optionally on the last scene (a short call to action). Empty elsewhere.
+  Scene 1 is the hook people decide on in one second: the most eye-catching picture of the whole story - the
+  surprising result, the reveal or the most dramatic moment the narration leads to - shot close and already in
+  action, never someone just sitting or standing still. The last scene shows something new, not the shot before it.
+- "title": only on the first scene (a 2-line hook in CAPITALS, lines separated by \n, max 5 words per line) that
+  names the surprising result or number from the narration, not just the topic ("INSULIN DOWN 25%\nIN 30 DAYS",
+  not "NO ALCOHOL\nFOR 30 DAYS?"); and optionally on the last scene
+  (a short call to action). Empty elsewhere.
 {counter}- "pop": a short burst word like "LEVEL UP!" on at most 3 big milestone scenes, else "".
 - "transition": "whip" when the story jumps in time or place, else "cut".
 - "motionLevel": how much moves in the picture - "calm" (people sit, stand, talk, think; a still place),
