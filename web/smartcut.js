@@ -1,13 +1,15 @@
 "use strict";
 /* Editor mode: Smart cut (owner edition) - a long landscape video -> vertical clips picked by local AI. */
 
-const sc = { source: null, clips: [], plan: [], running: false, reframe: "face", subPos: "bottom", style: "series", target: 90, ready: false };
+const sc = { source: null, clips: [], plan: [], running: false, reframe: "face", subPos: "bottom", style: "series", target: 90, frame: "9:16", ready: false };
 
 function scOpts() {
   return {
-    style: sc.style, target: sc.target, partLabel: $("#scPartLabel").checked, count: Number($("#scCount").value) || 2, reframe: sc.reframe, subtitles: $("#scSubs").checked, subPos: sc.subPos,
+    style: sc.style, target: sc.target, partLabel: $("#scPartLabel").checked, count: Number($("#scCount").value) || 2, reframe: sc.reframe, frame: sc.frame, subtitles: $("#scSubs").checked, subPos: sc.subPos,
     whisper: $("#scWhisper").value, language: $("#scLang").value, useLlm: $("#scLlm").checked,
     llmModel: $("#scLlmModel").value.trim(),
+    voiceover: $("#scVo").checked, voAmount: $("#scVoAmount").value, voLang: $("#scVoLang").value, voice: $("#scVoice").value.trim() || "Knox",
+    voStyle: $("#scVoStyle").value.trim(),
   };
 }
 
@@ -48,6 +50,7 @@ function renderSc() {
   $("#scCountLabel").textContent = sc.style === "series" ? "How many parts" : "How many shorts";
   $$("#scReframe button").forEach((b) => b.classList.toggle("on", b.dataset.r === sc.reframe));
   $$("#scSubPos button").forEach((b) => b.classList.toggle("on", b.dataset.p === sc.subPos));
+  $$("#scFrame button").forEach((b) => b.classList.toggle("on", b.dataset.f === sc.frame));
   const noSpeech = $("#scWhisper").value === "off";  // captions, language and the LLM all need the transcript
   $("#scSubs").disabled = $("#scLang").disabled = $("#scLlm").disabled = noSpeech;
   $("#scSubPos").classList.toggle("off", noSpeech || !$("#scSubs").checked);
@@ -66,11 +69,18 @@ async function scLoadState() {
     $("#scPartLabel").checked = o.partLabel !== false;
     sc.target = Number(o.target) || 90;
     sc.subPos = o.subPos || "bottom";
+    sc.frame = ["9:16", "4:5", "4:3"].includes(o.frame) ? o.frame : "9:16";
     $("#scSubs").checked = o.subtitles;
     $("#scWhisper").value = o.whisper;
     $("#scLang").value = o.language || "";
     $("#scLlm").checked = o.useLlm;
     $("#scLlmModel").value = o.llmModel;
+    $("#scVo").checked = !!o.voiceover;
+    $("#scVoLang").value = o.voLang || "";
+    $("#scVoAmount").value = ["screen", "full"].includes(o.voAmount) ? o.voAmount : "light";
+    $("#scVoice").value = o.voice || "Knox";
+    $("#scVoStyle").value = o.voStyle || "";
+    $("#scVoBox").hidden = !o.voiceover;
     sc.ready = true;
   }
   const model = $("#scLlmModel").value.trim();
@@ -233,3 +243,10 @@ window.setEditorMode = (mode) => {
   if (mode === "smartcut") scLoadState();
 };
 renderSc();
+
+$("#scVo").addEventListener("change", () => { $("#scVoBox").hidden = !$("#scVo").checked; });
+
+$("#scFrame").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-f]");
+  if (b) { sc.frame = b.dataset.f; renderSc(); }
+});

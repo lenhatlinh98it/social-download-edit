@@ -311,13 +311,19 @@ function drawOverlays(ctx, cw, ch, ow, oh) {
     if (!img.complete || !img.naturalWidth) return;
     const lw = Math.max(2, Math.round(ow * g.size / 200) * 2);
     const lh = lw * img.naturalHeight / img.naturalWidth;
-    const x0 = (ow - lw) * g.x;
-    const y0 = (oh - lh) * g.y;
+    if (g.cx == null) {  // placed with the position grid (x, y: 0..1 of the free space): its centre from that
+      g.cx = ((ow - lw) * g.x + lw / 2) / ow;
+      g.cy = ((oh - lh) * g.y + lh / 2) / oh;
+    }
+    const x0 = ow * g.cx - lw / 2;
+    const y0 = oh * g.cy - lh / 2;
     ctx.save();
     ctx.globalAlpha = g.opacity;
     ctx.drawImage(img, x0 * k, y0 * k, lw * k, lh * k);
     ctx.restore();
-    overlayHits.push({ kind: "image", i, box: { x: x0 * k, y: y0 * k, w: lw * k, h: lh * k, freeW: (ow - lw) * k, freeH: (oh - lh) * k } });
+    // dragged by its centre, anywhere as long as a tenth of it stays in the frame
+    overlayHits.push({ kind: "image", i, box: { x: x0 * k, y: y0 * k, w: lw * k, h: lh * k,
+      cx: [(-0.4 * lw) / ow, (ow + 0.4 * lw) / ow], cy: [(-0.4 * lh) / oh, (oh + 0.4 * lh) / oh] } });
   });
   ed.texts.forEach((t, i) => {
     const L = textLayout(t, ow, oh);
@@ -683,7 +689,7 @@ for (const grid of $$(".pos-grid")) {
     if (!b) return;
     const pos = { x: Number(b.dataset.x), y: Number(b.dataset.y) };
     if (grid.dataset.target === "text") setText(pos);
-    else setImage(pos);
+    else setImage({ ...pos, cx: null, cy: null });  // the centre follows from the grid place on the next draw
   });
 }
 
@@ -694,12 +700,13 @@ async function addImage(path, place) {
     if (!res.cancelled) toast("error", "Can't add image", res.error);
     return null;
   }
-  const g = { path: res.path, name: res.name, url: res.url, size: 40, opacity: 1, x: 0.5, y: 0.5, ...place };
-  ed.imageSel = ed.images.length;
-  ed.images = [...ed.images, g];
+  const added = (res.files || [res]).map((f, n) => ({ path: f.path, name: f.name, url: f.url, size: 40, opacity: 1,
+    x: 0.5, y: Math.min(0.5 + n * 0.1, 1), ...place }));  // several at once: a little apart
+  ed.imageSel = ed.images.length + added.length - 1;
+  ed.images = [...ed.images, ...added];
   layerFocus = "image";
   syncPanel();
-  return g;
+  return added[0];
 }
 function layerImage(url) {
   if (!imageCache[url]) {
@@ -856,11 +863,18 @@ outCanvas.addEventListener("pointerdown", (e) => {
       const box = overlayHits.find((h) => h.kind === top.kind && h.i === top.i)?.box;
       const o = ed[list][top.i];
       if (!box || !o) return;
-      const nx = box.freeW > 1 ? Math.min(Math.max(o.x + (ev.clientX - lx) / box.freeW, 0), 1) : o.x;
-      const ny = box.freeH > 1 ? Math.min(Math.max(o.y + (ev.clientY - ly) / box.freeH, 0), 1) : o.y;
+      let patch;
+      if (top.kind === "image") {  // past the edges too: only part of a picture may be wanted
+        const clamp = (v, [lo, hi]) => Math.min(Math.max(v, lo), hi);
+        patch = { cx: clamp(o.cx + (ev.clientX - lx) / outCanvas.clientWidth, box.cx),
+          cy: clamp(o.cy + (ev.clientY - ly) / outCanvas.clientHeight, box.cy), x: null, y: null };
+      } else {
+        patch = { x: box.freeW > 1 ? Math.min(Math.max(o.x + (ev.clientX - lx) / box.freeW, 0), 1) : o.x,
+          y: box.freeH > 1 ? Math.min(Math.max(o.y + (ev.clientY - ly) / box.freeH, 0), 1) : o.y };
+      }
       lx = ev.clientX;
       ly = ev.clientY;
-      ed[list] = ed[list].map((it, i) => (i === top.i ? { ...it, x: nx, y: ny } : it));
+      ed[list] = ed[list].map((it, i) => (i === top.i ? { ...it, ...patch } : it));
       kick();
     };
     const up = () => {
@@ -1275,7 +1289,7 @@ function editSpec() {
     speed: ed.speed, volume: ed.volume, mute: ed.mute, fadeIn: ed.fadeIn, fadeOut: ed.fadeOut,
     music: ed.music ? { path: ed.music.path, volume: ed.music.volume, offset: ed.music.offset, loop: ed.music.loop } : null,
     texts: textsSpec(),
-    images: ed.images.map((g) => ({ path: g.path, size: g.size, opacity: g.opacity, x: g.x, y: g.y })),
+    images: ed.images.map((g) => ({ path: g.path, size: g.size, opacity: g.opacity, x: g.x, y: g.y, cx: g.cx, cy: g.cy })),
     start: ed.start, end: ed.end,
     append: (ed.append || []).map((c) => c.path),
     stripMetadata: $("#edStrip").checked,
@@ -1429,7 +1443,7 @@ async function applyPreset(preset) {
     if (ed.music) Object.assign(ed.music, { volume: sp.music.volume ?? 1, offset: sp.music.offset || 0, loop: sp.music.loop ?? true });
   }
   for (const g of sp.images || (sp.logo ? [sp.logo] : [])) {
-    if (g.path) await addImage(g.path, { size: g.size, opacity: g.opacity, x: g.x, y: g.y });
+    if (g.path) await addImage(g.path, { size: g.size, opacity: g.opacity, x: g.x, y: g.y, cx: g.cx, cy: g.cy });
   }
   ed.imageSel = 0;
   for (const t of ed.texts) await ensureFont(t.font);

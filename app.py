@@ -7,11 +7,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
 import urllib.request
+import wave
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 
@@ -60,7 +62,7 @@ ICON_FILE = os.path.join(BASE_DIR, "assets", "icon.ico")
 FONT_DIR = os.path.join(BASE_DIR, "assets", "fonts")  # Japanese fonts shipped with the app (OFL / Apache, licences beside them)
 BUNDLED_FONTS = {"NotoSansJP-Bold.otf": "Noto Sans JP Bold (JP)", "MPLUSRounded1c-Bold.ttf": "M PLUS Rounded 1c Bold (JP)",
                  "ZenMaruGothic-Bold.ttf": "Zen Maru Gothic Bold (JP)", "DelaGothicOne-Regular.ttf": "Dela Gothic One (JP)",
-                 "KosugiMaru-Regular.ttf": "Kosugi Maru (JP)"}
+                 "KosugiMaru-Regular.ttf": "Kosugi Maru (JP)", "ShipporiMincho-SemiBold.ttf": "Shippori Mincho SemiBold (JP)"}
 FFMPEG_DIR = os.path.join(BASE_DIR, "bin")  # filled by setup.ps1; falls back to ffmpeg on PATH
 APP_ID = "grabber.shorts-reels-downloader"
 SAVED_FILE = os.path.join(facebook.DATA_DIR, "saved.json")
@@ -1668,15 +1670,15 @@ class Api:
                 "url": self._media.url_for(path)}
 
     def editor_pick_logo(self, path=None):
-        if not path:
-            picked = self._window.create_file_dialog(
-                webview.FileDialog.OPEN, file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
-            if not picked:
-                return {"ok": False, "cancelled": True}
-            path = picked[0]
-        if not os.path.isfile(path):
+        """An image for the video (file dialog when no path, several files allowed: all of them are in "files")."""
+        picked = [path] if path else self._window.create_file_dialog(
+            webview.FileDialog.OPEN, allow_multiple=True, file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        files = [{"path": p, "name": os.path.basename(p), "url": self._media.url_for(p)} for p in picked if os.path.isfile(p)]
+        if not files:
             return {"ok": False, "error": "File not found."}
-        return {"ok": True, "path": path, "name": os.path.basename(path), "url": self._media.url_for(path)}
+        return {"ok": True, **files[0], "files": files}
 
     def list_fonts(self):
         """Installed TrueType/OpenType fonts (one entry per face) with a URL so the preview can load the same file."""
@@ -1862,6 +1864,8 @@ class Api:
             opts["whisper"] = "small"
         if opts["reframe"] not in ("face", "action", "center", "fit"):
             opts["reframe"] = "face"
+        if opts.get("frame") not in smartcut.FRAMES:
+            opts["frame"] = "9:16"
         if opts["subPos"] not in smartcut.SUB_POSITIONS:
             opts["subPos"] = "bottom"
         save_setting("smartCut", opts)
@@ -1974,20 +1978,24 @@ class Api:
             else:
                 bars = None
             pic_w, pic_h = (bars[0], bars[1]) if bars else (info["width"], info["height"])
+            size = smartcut.FRAMES.get(opts.get("frame"), smartcut.FRAMES["9:16"])  # the clips' frame
+            aspect = size[0] / size[1]
             yunet = vision = None
-            if opts["reframe"] == "action" and pic_w / pic_h > 9 / 16:
+            if opts["reframe"] == "action" and pic_w / pic_h > aspect:
                 if smartcut.VISION_MODEL in (smartcut.ollama_models() or []):
                     vision = smartcut.VISION_MODEL
                     log(f"Follow action: {vision} picks what to frame in each shot")
                 else:
                     log(f"Follow action: movement only (for better framing run: ollama pull {smartcut.VISION_MODEL})")
-            if opts["reframe"] == "face" and pic_w / pic_h > 9 / 16:
+            if opts["reframe"] == "face" and pic_w / pic_h > aspect:
                 progress("Getting the face detector…", 0.62)
                 yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
             stem = os.path.splitext(name)[0]
             video_title = re.sub(r"\s*\[[\w-]{6,}\]$", "", stem).strip() or stem  # a downloaded video ends in " [id]"
             folder = os.path.join(os.path.dirname(path), safe_name(f"{stem} - smart cut", fallback="smart cut"))
             os.makedirs(folder, exist_ok=True)
+            voices = self._smartcut_voiceover(path, moments, data, video_title, folder, opts, progress, log,
+                                              cancel) if opts.get("voiceover") else {}
             span = 0.37 / len(moments)
             for i, m in enumerate(moments):
                 if cancel():
@@ -1995,22 +2003,27 @@ class Api:
                 base = 0.62 + i * span
                 start, end = m["start"], m["end"]
                 keys_list = [[(0.0, 0.5)] for _ in m["parts"]]
-                if yunet or (opts["reframe"] == "action" and pic_w / pic_h > 9 / 16):
+                if yunet or (opts["reframe"] == "action" and pic_w / pic_h > aspect):
                     progress(f"Clip {i + 1}/{len(moments)}: " + ("following faces…" if yunet else "following the action…"), base)
                     for k, (a, b) in enumerate(m["parts"]):
                         cuts = [c - a for c in data["cuts"] if a < c < b]
                         if yunet:
                             samples = smartcut.track_faces(path, a, b, yunet, cancel, bars)
-                            keys_list[k] = smartcut.camera_path(samples, cuts, (pic_h * 9 / 16) / pic_w)
+                            keys_list[k] = smartcut.camera_path(samples, cuts, (pic_h * aspect) / pic_w)
                         else:  # one still framing per shot, centred on the work
-                            keys_list[k] = smartcut.action_path(path, a, b, (pic_h * 9 / 16) / pic_w, cuts, cancel, bars,
+                            keys_list[k] = smartcut.action_path(path, a, b, (pic_h * aspect) / pic_w, cuts, cancel, bars,
                                                                 vision, log)
                 subs = None
                 tmp_subs = os.path.join(folder, f".clip{i + 1}.ass")
                 label = f"Part {m['part']}/{m['of']}" if m.get("part") and opts["partLabel"] and m["of"] > 1 else ""
-                if (opts["subtitles"] and data["segments"]) or label:
+                vo = voices.get(i)  # (voice file, its captions, its language)
+                if vo and (vo[1] or label):  # captions of the voiceover, on the clip's own timeline
+                    length = sum(b - a for a, b in m["parts"])
+                    if smartcut.write_ass(tmp_subs, vo[1], [(0.0, length)], vo[2], opts["subPos"], label, size):
+                        subs = tmp_subs
+                elif (opts["subtitles"] and data["segments"]) or label:
                     segs = data["segments"] if opts["subtitles"] else []
-                    if smartcut.write_ass(tmp_subs, segs, m["parts"], data["language"], opts["subPos"], label):
+                    if smartcut.write_ass(tmp_subs, segs, m["parts"], data["language"], opts["subPos"], label, size):
                         subs = tmp_subs
                 # the video's own title, so the file name is the TikTok caption as it is: "<title> Part 2" / "<title> 2"
                 suffix = f"Part {m['part']}" if m.get("part") else f"{i + 1}"
@@ -2026,16 +2039,19 @@ class Api:
 
                 try:
                     progress(f"Clip {i + 1}/{len(moments)}: rendering…", base + span * 0.3)
-                    smartcut.render(ffmpeg, path, dst, info, m["parts"], keys_list, subs, on_progress, cancel, opts["reframe"], bars)
+                    smartcut.render(ffmpeg, path, dst, info, m["parts"], keys_list, subs, on_progress, cancel, opts["reframe"], bars,
+                                    vo[0] if vo else None, size)
                 finally:
                     if subs:
                         os.remove(subs)
+                    if vo and os.path.isfile(vo[0]):
+                        os.remove(vo[0])
                 clip = {"index": i, "path": dst, "name": os.path.basename(dst), "title": title, "reason": m.get("reason", ""),
                         "start": start, "end": end, "score": m.get("score"),
                         "length": round(sum(b - a for a, b in m["parts"]), 1), "shots": len(m["parts"])}
                 clips.append(clip)
                 self._emit("scClip", **clip)
-        except (editor.Cancelled, smartcut.Cancelled):
+        except (editor.Cancelled, smartcut.Cancelled) + ((labs.Cancelled,) if labs else ()):
             self._emit("scDone", clips=clips, cancelled=True)
             return
         vid = re.search(r"\[([\w-]{11})\]", name)  # a downloaded YouTube video ends in " [id]"
@@ -2046,6 +2062,123 @@ class Api:
         self._log("success", "smartcut", f"{name}: {len(clips)} clip(s) made", os.path.dirname(clips[0]["path"]) if clips else "")
         self._emit("scDone", clips=clips, cancelled=False, folder=os.path.dirname(clips[0]["path"]) if clips else "")
         self._notify("Smart cut finished", f"{len(clips)} clips from {name}")
+
+    def _smartcut_voiceover(self, path, moments, data, title, folder, opts, progress, log, cancel):
+        """{clip index: (voice WAV, its caption segments, language)}: Gemini looks at each clip (a few frames and what
+        is said) and writes a commentary, AI Studio reads it in the Chrome profile chosen in the Story tab. A clip
+        Gemini could not write for keeps its own sound."""
+        if not (labs and story):
+            raise RuntimeError("AI voiceover is not available in this edition.")
+        keys = gemini_keys()
+        if not hashtags.key_list(keys):
+            raise RuntimeError("AI voiceover needs a Gemini key - add one in the Settings tab.")
+        root, profile = self._story_profile({**self.STORY_DEFAULTS, **(load_settings().get("story") or {})})
+        ffmpeg = self._tools()[0]
+        lang = opts.get("voLang") or data["language"] or "en"
+        amount = opts.get("voAmount") or "light"
+        texts, screen, screen_text = {}, {}, {}  # screen: {clip: start time of each on-screen line}; and its lines
+        tmp = tempfile.mkdtemp(prefix="grabber-vo-")
+        try:
+            for i, m in enumerate(moments):
+                if cancel():
+                    raise editor.Cancelled()
+                if amount == "screen":  # read out the captions written on the video, each when it appears
+                    progress(f"Voiceover: reading the text on clip {i + 1}/{len(moments)}…", None)
+                    lines = smartcut.clean_screen_lines(smartcut.screen_lines(ffmpeg, path, m["parts"], keys, tmp, log))
+                    spoken = [t for _, _, t in lines]
+                    if spoken and opts.get("voLang") and opts["voLang"] != smartcut.text_language(spoken):
+                        spoken = smartcut.translate_lines(keys, spoken, opts["voLang"], log) or spoken
+                    screen_text[i] = spoken
+                    text = " ".join(x if re.search(r"[.!?。！？]$", x) else x + ("。" if smartcut.CJK.search(x) else ".")
+                                    for x in spoken)
+                    if text:
+                        screen[i] = [a for a, _, _ in lines]
+                        log(f"Voiceover {i + 1}: {len(lines)} line(s) of on-screen text")
+                else:
+                    progress(f"Voiceover: Gemini watches clip {i + 1}/{len(moments)}…", None)
+                    frames = smartcut.clip_frames(ffmpeg, path, m["parts"], tmp)
+                    said = smartcut.clip_text(data["segments"], m["parts"])
+                    text = smartcut.write_voiceover(keys, title, said, frames, sum(b - a for a, b in m["parts"]), lang, log,
+                                                    amount)
+                if text:
+                    texts[i] = text
+                    log(f"Voiceover {i + 1}: {text}")
+                else:
+                    log(f"Voiceover {i + 1}: no Gemini key answered - this clip keeps its own sound")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if not texts:
+            return {}
+        wavs = {}
+        if not self._chrome_lock.acquire(blocking=False):  # one Chrome task at a time (the story queue uses it too)
+            progress("Voiceover: waiting for the story queue to finish with Chrome…", None)
+            self._chrome_lock.acquire()
+        try:
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                for i, text in texts.items():
+                    chunks, cur = [], ""  # AI Studio reads up to ~700 characters at a time
+                    for sent in re.split(r"(?<=[.!?。！？])\s+", text):
+                        if cur and len(cur) + 1 + len(sent) > 700:
+                            chunks.append(cur)
+                            cur = sent
+                        else:
+                            cur = f"{cur} {sent}".strip()
+                    chunks.append(cur)
+                    parts = []
+                    for k, chunk in enumerate(chunks):
+                        progress(f"Voiceover: AI Studio reads clip {i + 1}" + (f" ({k + 1}/{len(chunks)})" if len(chunks) > 1 else "")
+                                 + "…", None)
+                        parts.append(s.tts(chunk, os.path.join(folder, f".voice{i + 1}_{k + 1}.wav"), opts.get("voice") or "Knox",
+                                           opts.get("voStyle") or smartcut.VO_STYLE))
+                    wavs[i] = os.path.join(folder, f".voice{i + 1}.wav")
+                    story.join_audio(ffmpeg, parts, wavs[i])
+                    for p in parts:
+                        if os.path.abspath(p) != os.path.abspath(wavs[i]) and os.path.isfile(p):
+                            os.remove(p)
+        finally:
+            self._chrome_lock.release()
+        out = {}
+        model = opts["whisper"] if opts["whisper"] in smartcut.WHISPER_MODELS else "small"
+        light = amount == "light"
+        for i, wav in wavs.items():
+            length = sum(b - a for a, b in moments[i]["parts"])
+            if i in screen:  # each line when its text appears; the text is already on the video, so no captions
+                starts = screen[i]
+                progress(f"Voiceover: matching the reading of clip {i + 1} to the text…", None)
+                said, _ = smartcut.transcribe(wav, model, os.path.join(facebook.DATA_DIR, "models"),
+                                              smartcut.text_language(screen_text[i]) or None, lambda _f: None, cancel, log)
+                spans = smartcut.align_lines(ffmpeg, wav, screen_text[i], said)
+                if spans is None:  # nothing heard: cut at the longest pauses
+                    spans = smartcut.speech_spans(ffmpeg, wav, len(starts))
+                if len(spans) != len(starts):
+                    log(f"Voiceover {i + 1}: could not split the reading into {len(starts)} lines - it plays from the first one")
+                    with wave.open(wav, "rb") as w:
+                        spans, starts = [(0.0, w.getnframes() / float(w.getframerate()))], starts[:1]
+                placed_wav = os.path.join(folder, f".voice{i + 1}_placed.wav")
+                played = smartcut.place_spans(ffmpeg, wav, spans, starts, length, placed_wav)
+                if played:
+                    os.remove(wav)
+                    wav = placed_wav
+                    if played < len(spans):
+                        log(f"Voiceover {i + 1}: {len(spans) - played} line(s) at the end did not fit in the clip")
+                    log(f"Voiceover {i + 1}: {played} line(s) placed when their text appears")
+                else:
+                    log(f"Voiceover {i + 1}: could not place the lines - the reading plays from the start")
+                out[i] = (wav, [], lang)
+                continue
+            segs = []
+            if opts["subtitles"] or light:  # word times: for the captions, and to spread the light lines
+                progress(f"Voiceover: timing clip {i + 1}…", None)
+                segs, _ = smartcut.transcribe(wav, model, os.path.join(facebook.DATA_DIR, "models"), lang,
+                                              lambda _f: None, cancel, log)
+            if light:  # hook at the start, remark in the middle, question at the end - the clip plays in between
+                spread = os.path.join(folder, f".voice{i + 1}_spread.wav")
+                moved = smartcut.spread_voice(ffmpeg, wav, segs, sum(b - a for a, b in moments[i]["parts"]), spread)
+                if moved is not None:
+                    os.remove(wav)
+                    wav, segs = spread, moved
+            out[i] = (wav, segs if opts["subtitles"] else [], lang)
+        return out
 
     # ---------- notifications & drag-drop ----------
     # ---------- story video (owner edition) ----------
@@ -2639,7 +2772,8 @@ class Api:
 
     def _flow_edits(self, src, jobs, root, profile, opts, log, cancel, what):
         """Flow edits of the picture `src` ([(prompt, dst)]), in a new Flow project. "Unusual activity" is tried again
-        after a minute (the user's experience: Flow lets pictures through again then), up to 3 times."""
+        after a minute (the user's experience: Flow lets pictures through again then), up to 3 times.
+        False when Chrome itself does not answer (the caller stops asking it)."""
         shots = os.path.join(facebook.DATA_DIR, "story_shots")
         for attempt in range(3):
             jobs = [j for j in jobs if not os.path.isfile(j[1])]
@@ -2648,6 +2782,9 @@ class Api:
             try:
                 with labs.Session(root, profile, shots, log, cancel) as sess:
                     sess.flow_pictures(jobs, [src], None, hires=opts.get("hires", True))
+            except (tiktok.ChromeBusy, tiktok.PostError) as ex:
+                log(f"{what} stays still ({str(ex)[:160]})")
+                return False
             except labs.LabsError as ex:
                 if "unusual activity" not in str(ex) or attempt == 2:
                     log(f"{what} stays still ({str(ex)[:120]})")
@@ -2717,20 +2854,29 @@ class Api:
                                                          hires=opts.get("hires", True))
                 except labs.Cancelled:
                     raise
+                except (tiktok.ChromeBusy, tiktok.PostError) as ex:  # Chrome itself: asking again only waits longer
+                    log(f"Scene motion stopped: {str(ex)[:160]} The other scenes stay still.")
+                    break
                 except Exception as ex:  # noqa: BLE001 - Chrome / Flow trouble: every scene of the group, one by one
                     log(f"Scene motion: the tabs stopped ({str(ex)[:120]}) - drawing these scenes one by one")
                 for g, why in failed.items():
                     if why:
                         log(f"Scene motion: scene {part[g][0] + 1} again on its own ({why[:100]})")
+            chrome_ok = True
             for g in failed:  # one by one: what the tabs did not draw (or every scene, with one tab)
                 i, src, files, jobs, _ = part[g]
                 if cancel():
                     break
-                self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}")
+                if self._flow_edits(src, jobs, root, profile, opts, log, cancel, f"Scene motion: scene {i + 1}") is False:
+                    chrome_ok = False
+                    break
             for i, src, files, _, _ in part:
                 if all(fresh(f, src) for f in files):
                     scenes[i]["motion"] = files
             save()
+            if not chrome_ok:
+                log("Scene motion stopped: Chrome is not answering. The other scenes stay still.")
+                break
         for i, src, files, jobs, _ in work:
             if not jobs:
                 scenes[i]["motion"] = files

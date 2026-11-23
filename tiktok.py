@@ -67,6 +67,19 @@ def _cdp_up():
         return False
 
 
+def _cdp_answers(timeout=30):
+    """True when Chrome's debugging port answers within `timeout` seconds - a Chrome that hangs never does, and
+    connecting to it could wait for a long time."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=3).close()
+            return True
+        except OSError:
+            time.sleep(0.5)
+    return False
+
+
 def _open_window(root, profile_dir, url):
     chrome, data = chrome_paths(root)
     subprocess.Popen([chrome, f"--user-data-dir={data}", f"--remote-debugging-port={PORT}",
@@ -90,13 +103,19 @@ def _open_profile_page(p, root, profile_dir):
             raise ChromeBusy("Chrome Portable is already open, so Grabber cannot connect to it. Close every Chrome "
                              "Portable window and post again — Grabber will reopen it.")
     for _ in range(60):  # wait for the window's tab before connecting, so it is in the initial page list
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/list", timeout=2) as resp:
-            if any(token in t.get("url", "") for t in json.load(resp)):
-                break
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/list", timeout=2) as resp:
+                if any(token in t.get("url", "") for t in json.load(resp)):
+                    break
+        except (OSError, ValueError):  # Chrome busy for a moment: ask again
+            pass
         time.sleep(0.5)
     else:
         raise PostError("The Chrome window for this profile did not open.")
-    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
+    if not _cdp_answers():
+        raise ChromeBusy("Chrome Portable is not answering. Close every Chrome Portable window (in Task Manager "
+                         "too) and try again — Grabber will reopen it.")
+    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}", timeout=60000)
     page = next((pg for ctx in browser.contexts for pg in ctx.pages if token in pg.url), None)
     if not page:
         browser.close()

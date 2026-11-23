@@ -15,7 +15,8 @@ Edit spec (all coordinates in the *rotated* frame, i.e. after rotation is applie
       "music": {"path", "volume": 0..2, "offset": s, "loop": bool},   # background music, cut to the output length
       "texts": [{"content", "font": file, "size": % of height, "color", "opacity", "outline", "outlineColor",
                  "box": bool, "boxColor", "boxOpacity", "x": 0..1, "y": 0..1}],   # drawn over the images
-      "images": [{"path", "size": % of width, "opacity", "x": 0..1, "y": 0..1}],   # in order, bottom to top
+      "images": [{"path", "size": % of width, "opacity", "x": 0..1, "y": 0..1,   # in order, bottom to top
+                  "cx", "cy": its centre, 0..1 of the frame - beyond it too (used instead of x, y when set)}],
       (older specs have one "text" / "logo" instead)
       "stripMetadata": bool,
     }
@@ -308,8 +309,13 @@ def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files
         vlabel = "[vlook]"
     for n, (index, img) in enumerate(image_inputs or []):
         lw = _even(ow * float(img.get("size") or 20) / 100)
+        if img.get("cx") is not None and img.get("cy") is not None:  # by its centre: may hang past the edges
+            at = f"x=W*{float(img['cx']):.4f}-w/2:y=H*{float(img['cy']):.4f}-h/2"
+        else:
+            at = f"x=(W-w)*{float(img.get('x') if img.get('x') is not None else 0.95):.4f}:" \
+                 f"y=(H-h)*{float(img.get('y') if img.get('y') is not None else 0.05):.4f}"
         graph += (f";[{index}:v]scale={lw}:-2,format=rgba,colorchannelmixer=aa={float(img.get('opacity', 1)):.3f}[img{n}];"
-                  f"{vlabel}[img{n}]overlay=x=(W-w)*{float(img.get('x', 0.95)):.4f}:y=(H-h)*{float(img.get('y', 0.05)):.4f}[vimg{n}]")
+                  f"{vlabel}[img{n}]overlay={at}[vimg{n}]")
         vlabel = f"[vimg{n}]"
     drawn = []
     for text, files in text_files or []:

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import urllib.error
 import urllib.request
 import wave
@@ -30,6 +31,7 @@ WHISPER_MODELS = ("small", "medium", "large-v3-turbo")
 YUNET_FILE = "face_detection_yunet_2023mar.onnx"
 YUNET_URL = f"https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/{YUNET_FILE}"
 OUT_W, OUT_H = 1080, 1920
+FRAMES = {"9:16": (1080, 1920), "4:5": (1080, 1350), "4:3": (1440, 1080)}  # the clips' frame: output size
 TRACK_STEP = 0.2  # seconds between face detections
 CJK = re.compile(r"[぀-ヿ㐀-鿿가-힯]")
 SUB_FONTS = {"ja": "Yu Gothic UI", "zh": "Microsoft YaHei", "ko": "Malgun Gothic"}
@@ -41,7 +43,8 @@ class Cancelled(Exception):
 
 def defaults():
     return {"style": "series", "target": 90, "count": 2, "partLabel": True, "reframe": "face", "subtitles": True, "subPos": "bottom", "whisper": "small",
-            "language": "", "useLlm": True, "llmModel": DEFAULT_LLM}
+            "language": "", "useLlm": True, "llmModel": DEFAULT_LLM,
+            "frame": "9:16", "voiceover": False, "voAmount": "light", "voLang": "", "voice": "Knox", "voStyle": VO_STYLE}
 
 
 # ---------- environment ----------
@@ -918,7 +921,7 @@ def _ass_time(t):
 SUB_POSITIONS = {"bottom": (2, 420), "middle": (5, 0), "top": (8, 300)}  # ASS alignment, vertical margin
 
 
-def write_ass(path, segments, parts, language, position="bottom", label=""):
+def write_ass(path, segments, parts, language, position="bottom", label="", size=(OUT_W, OUT_H)):
     """Short TikTok-style captions (a few words at a time) from the word timestamps; each word turns yellow as
     it is spoken (ASS karaoke: PrimaryColour = spoken, SecondaryColour = not yet).
     `parts`: [(start, end)] of the source played one after another - caption times follow the output timeline."""
@@ -954,7 +957,9 @@ def write_ass(path, segments, parts, language, position="bottom", label=""):
         offset = part_end
     font = SUB_FONTS.get(language, "Arial")
     align, margin = SUB_POSITIONS.get(position, SUB_POSITIONS["bottom"])
-    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {OUT_W}", f"PlayResY: {OUT_H}", "WrapStyle: 0", "",
+    ow, oh = size
+    margin = round(margin * oh / OUT_H)  # the margins were set for 1920 px high
+    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {ow}", f"PlayResY: {oh}", "WrapStyle: 0", "",
              "[V4+ Styles]",
              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
              "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
@@ -963,7 +968,7 @@ def write_ass(path, segments, parts, language, position="bottom", label=""):
              f"{margin},1",
              # "Part 2/3" badge: white on a dark box, top centre, for the first seconds
              f"Style: Label,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,"
-             "190,1", "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+             f"{round(190 * oh / OUT_H)},1", "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     if label:
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(3.5)},Label,,0,0,0,,{{\\fad(150,300)}}{label}")
     for k, (ev, part_end) in enumerate(events):
@@ -982,38 +987,393 @@ def write_ass(path, segments, parts, language, position="bottom", label=""):
     return len(events) + bool(label)
 
 
+# ---------- 5b. AI voiceover: Gemini watches the clip and writes a commentary, AI Studio reads it ----------
+VO_STYLE = ("A real person casually reacting to a clip with a friend, not an announcer or an ad: relaxed, warm, a bit "
+            "amused, natural rhythm with small breaths, slight emphasis on the words that matter, never salesy or "
+            "over-excited, never slow or sleepy.")
+VO_LANGS = {"en": "English", "vi": "Vietnamese", "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "es": "Spanish",
+            "pt": "Portuguese", "de": "German", "fr": "French"}
+VO_WORDS_PER_S = 2.4  # the fast AI Studio voices read ~2.9 words/s: leave room for pauses
+VO_HUMAN = """How a real person sounds (this matters most):
+- talk like someone watching it on their couch with a friend: casual, specific, a little opinionated;
+- point at concrete things you can see or hear in THIS clip (a colour, a sound, a tool, a mistake, a moment) - never
+  lines that would fit any video;
+- contractions and short broken sentences are good ("okay, that's gross", "wait, look at the rim");
+- never use ad or AI words: "satisfying", "stop scrolling", "watch this", "every single detail", "game changer",
+  "thoroughly", "process", "secret", "level up", "you won't believe", "ultimate", "journey";
+- no made-up numbers or facts.
+Bad: "Watch this satisfying car wash process. Every single detail gets cleaned thoroughly."
+Good: "Okay, that brake dust is basically black paint at this point." """
+VO_PROMPT = """You add your own voice over a {seconds:.0f}-second clip from the video "{title}" (shared with the creator's
+permission). Look at the frames and read what is said, then write what you say over it, in {language}: open with a
+line that makes people curious, then react, explain what is going on or add a useful tip - never just repeat what is
+said - and end with a short, natural question for the comments.
+About {words} words, so it fits {seconds:.0f} seconds. Spoken text only: no emojis, hashtags, stage directions, speaker
+names or quotes around it.
+
+""" + VO_HUMAN + """
+
+What is said in the clip:
+{transcript}"""
+
+
+VO_LIGHT_PROMPT = """You add a few words of your own over a {seconds:.0f}-second clip from the video "{title}" (shared
+with the creator's permission). Its own sound is the best part (it may be ASMR), so you barely talk: write exactly 3
+very short lines in {language}, each on its own line:
+1. an opening reaction to what is on screen right at the start (max 8 words);
+2. one remark about something specific you notice in the middle (max 10 words);
+3. a short, natural question for the comments (max 8 words).
+Spoken text only: no numbering, emojis, hashtags, stage directions or quotes.
+
+""" + VO_HUMAN + """
+
+What is said in the clip:
+{transcript}"""
+
+
+def clip_text(segments, parts, limit=6000):
+    """What is said in the parts of the clip, in order."""
+    out = []
+    for a, b in parts:
+        out += [s["text"].strip() for s in segments if s["end"] > a and s["start"] < b]
+    return " ".join(out)[:limit]
+
+
+def clip_frames(ffmpeg, src, parts, folder, count=4):
+    """`count` small JPEG frames spread over the clip (the parts played one after another)."""
+    total = sum(b - a for a, b in parts)
+    out = []
+    for k in range(count):
+        t = (k + 0.5) * total / count
+        at = parts[-1][1] - 0.1
+        for a, b in parts:
+            if t < b - a:
+                at = a + t
+                break
+            t -= b - a
+        dst = os.path.join(folder, f"frame{k + 1}.jpg")
+        r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-ss", f"{at:.2f}", "-i", src, "-frames:v", "1",
+                         "-vf", "scale=640:-2", "-q:v", "4", dst])
+        if r.returncode == 0 and os.path.isfile(dst):
+            out.append(dst)
+    return out
+
+
+def _gemini_parts(key, model, parts):
+    import hashtags
+    body = {"model": model, "input": parts}
+    req = urllib.request.Request(hashtags.ENDPOINT, data=json.dumps(body).encode("utf-8"), method="POST", headers={
+        "x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": hashtags.API_REVISION})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return list(hashtags._texts(json.load(r)))[-1]
+
+
+def write_voiceover(gemini_keys, title, transcript, frames, seconds, language, log, amount="full"):
+    """The commentary for one clip (Gemini looks at the frames and reads the transcript), or "" when no key answers.
+    `amount` "light": 3 short lines (hook, remark, question) that leave the clip's own sound to play."""
+    import hashtags
+    words = 26 if amount == "light" else max(12, int(seconds * VO_WORDS_PER_S))
+    prompt = (VO_LIGHT_PROMPT if amount == "light" else VO_PROMPT).format(seconds=seconds, title=title, language=VO_LANGS.get(language, "the language of the video"),
+                              words=words, transcript=transcript or "(nothing is said - describe and react to what is shown)")
+    parts = [{"type": "text", "text": prompt}]
+    for f in frames:
+        with open(f, "rb") as fh:
+            parts.append({"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"})
+    for i, key, model, _ in hashtags.attempts(gemini_keys):
+        try:
+            text = _gemini_parts(key, model, parts).strip().strip('"“”')
+            if amount == "light":  # one line per sentence, numbering dropped, each line ends like a sentence
+                lines = [ln for ln in (re.sub(r"^\s*(\d+[.):]|[-*•])\s*", "", ln).strip() for ln in text.splitlines()) if ln]
+                text = " ".join(ln if re.search(r"[.!?。！？]$", ln) else ln + ("?" if k == len(lines) - 1 else ".")
+                                for k, ln in enumerate(lines))  # the last line is the question
+            text = re.sub(r"\s+", " ", re.sub(r"[*_#]|\[[^\]]*\]|\([^)]*\)", "", text)).strip()
+            if len(text.split()) >= 5:
+                hashtags.worked(i)
+                if len(text.split()) > words * 1.4:  # too long for the clip: keep whole sentences that fit
+                    keep = []
+                    for sent in re.split(r"(?<=[.!?。！？])\s*", text):
+                        if keep and len(" ".join(keep + [sent]).split()) > words * 1.2:
+                            break
+                        keep.append(sent)
+                    text = " ".join(keep).strip()
+                return text
+        except urllib.error.HTTPError as ex:
+            log(f"Voiceover: Gemini {model} (key {i + 1}) failed: HTTP {ex.code}")
+        except Exception as ex:  # noqa: BLE001 - busy, timeout: next model / key
+            log(f"Voiceover: Gemini {model} (key {i + 1}) failed: {type(ex).__name__} {str(ex)[:100]}")
+    return ""
+
+
+def voice_lines(segments):
+    """The sentences of a voiceover [(start, end, [words])] from its word timestamps."""
+    out, cur = [], []
+    for s in segments:
+        for w in (s["words"] or [{"start": s["start"], "end": s["end"], "word": s["text"]}]):
+            cur.append(w)
+            if re.search(r"[.!?。！？]\s*$", w["word"]):
+                out.append((cur[0]["start"], cur[-1]["end"], cur))
+                cur = []
+    if cur:
+        out.append((cur[0]["start"], cur[-1]["end"], cur))
+    return out
+
+
+def spread_voice(ffmpeg, wav, segments, length, dst):
+    """Spread the sentences of a voiceover over the clip: the first at the start, the last ending just before the end,
+    the others evenly between, the clip's own sound playing in the gaps. Returns the caption segments moved to their new
+    times, or None (`dst` not made) when the sentences do not fit apart."""
+    lines = voice_lines(segments)
+    durs = [e - s + 0.25 for s, e, _ in lines]
+    if len(lines) < 2 or sum(durs) > length - 1.0:
+        return None
+    last = length - 0.6 - durs[-1]
+    starts = [0.3 + (last - 0.3) * k / (len(lines) - 1) for k in range(len(lines))]
+    graph, labels, out = [], [], []
+    for k, ((a, b, words), at) in enumerate(zip(lines, starts)):
+        a0 = max(a - 0.08, 0)
+        ms = int(at * 1000)
+        graph.append(f"[0:a]atrim={a0:.3f}:{b + 0.17:.3f},asetpts=PTS-STARTPTS,afade=t=in:d=0.03,adelay={ms}|{ms}[l{k}]")
+        labels.append(f"[l{k}]")
+        shift = at - a0
+        out.append({"start": round(a + shift, 2), "end": round(b + shift, 2), "text": " ".join(w["word"].strip() for w in words),
+                    "words": [{"start": round(w["start"] + shift, 2), "end": round(w["end"] + shift, 2), "word": w["word"]}
+                              for w in words]})
+    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0,apad,atrim=duration={length:.3f}[a]")
+    r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", wav, "-filter_complex", ";".join(graph),
+                     "-map", "[a]", "-ac", "2", "-ar", "48000", dst])
+    return out if r.returncode == 0 and os.path.isfile(dst) else None
+
+
+SCREEN_PROMPT = """These are frames of a video, each labelled with its time. Read the caption / subtitle text written on
+each frame (the lines that tell or explain what happens), exactly as written, in its own language. Ignore logos,
+watermarks, channel names, product labels and other small text. A frame without such text gets "".
+Answer with JSON only: {"frames": [{"t": 3.0, "text": "..."}]} - one item per frame, in order."""
+
+SCREEN_TRANSLATE = """Translate these spoken lines of a video into natural spoken {language}, one line each, same order,
+same count. Keep them short and casual like someone talking. Answer with JSON only: {{"lines": ["..."]}}
+
+{lines}"""
+
+
+def _json_answer(text):
+    text = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
+    m = re.search(r"\{.*\}", text, re.S)
+    return json.loads(m.group(0) if m else text)
+
+
+def _gemini_json(gemini_keys, parts, log, what):
+    import hashtags
+    for i, key, model, _ in hashtags.attempts(gemini_keys):
+        try:
+            out = _json_answer(_gemini_parts(key, model, parts))
+            hashtags.worked(i)
+            return out
+        except urllib.error.HTTPError as ex:
+            log(f"{what}: Gemini {model} (key {i + 1}) failed: HTTP {ex.code}")
+        except Exception as ex:  # noqa: BLE001 - busy, timeout, bad JSON: next model / key
+            log(f"{what}: Gemini {model} (key {i + 1}) failed: {type(ex).__name__} {str(ex)[:100]}")
+    return None
+
+
+def screen_lines(ffmpeg, src, parts, gemini_keys, folder, log, step=1.0, batch=20):
+    """The caption text written on the clip [(start, end, text)] in the clip's own timeline: a frame every `step`
+    seconds, read by Gemini, the same text on frames in a row joined into one line."""
+    frames, offset = [], 0.0  # (output time, jpg)
+    for k, (a, b) in enumerate(parts):
+        pattern = os.path.join(folder, f"scr{k}_%04d.jpg")
+        editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", src,
+                     "-vf", f"fps=1/{step},scale=480:-2", "-q:v", "5", pattern])
+        n = 1
+        while os.path.isfile(pattern % n):
+            frames.append((round(offset + (n - 1) * step, 2), pattern % n))
+            n += 1
+        offset += b - a
+    reads = []
+    for k in range(0, len(frames), batch):
+        part = frames[k:k + batch]
+        content = [{"type": "text", "text": SCREEN_PROMPT}]
+        for t, jpg in part:
+            with open(jpg, "rb") as fh:
+                content += [{"type": "text", "text": f"t={t}"},
+                            {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
+        got = _gemini_json(gemini_keys, content, log, "On-screen text") or {}
+        by_t = {round(float(f.get("t", -1)), 2): str(f.get("text") or "").strip() for f in got.get("frames") or []
+                if isinstance(f, dict)}
+        reads += [(t, re.sub(r"\s*\n\s*", " ", by_t.get(t, ""))) for t, _ in part]
+    lines = []
+    norm = lambda x: re.sub(r"\s+", "", x)
+    for t, text in reads:
+        if lines and text and norm(text) == norm(lines[-1][2]) and t - lines[-1][1] <= step * 1.5:
+            lines[-1][1] = t + step
+        elif text:
+            lines.append([t, t + step, text])
+    return [tuple(x) for x in lines]
+
+
+def translate_lines(gemini_keys, lines, language, log):
+    """The lines in `language`, or None."""
+    got = _gemini_json(gemini_keys, [{"type": "text", "text": SCREEN_TRANSLATE.format(
+        language=VO_LANGS.get(language, language), lines="\n".join(lines))}], log, "Translation")
+    out = [str(x).strip() for x in (got or {}).get("lines") or []]
+    return out if len(out) == len(lines) else None
+
+
+def _silences(ffmpeg, wav):
+    """(length of `wav`, [(start, end)] of its pauses)."""
+    with wave.open(wav, "rb") as w:
+        total = w.getnframes() / float(w.getframerate())
+    r = editor._run([ffmpeg, "-hide_banner", "-i", wav, "-af", "silencedetect=n=-38dB:d=0.12", "-f", "null", "-"])
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    return total, [(a, b) for a, b in zip(starts, ends + [total])]
+
+
+def speech_spans(ffmpeg, wav, n):
+    """Split a narration of `n` lines read one after another at its `n - 1` longest pauses: [(start, end)] of each."""
+    total, sil = _silences(ffmpeg, wav)
+    gaps = [(a, b) for a, b in sil if a > 0.05 and b < total - 0.05]
+    cut = sorted(sorted(gaps, key=lambda g: g[1] - g[0], reverse=True)[:max(n - 1, 0)])
+    lead = sil[0][1] if sil and sil[0][0] <= 0.05 else 0.0
+    tail = sil[-1][0] if sil and sil[-1][1] >= total - 0.01 else total
+    edges = [lead] + [x for g in cut for x in g] + [tail]
+    return [(edges[2 * k], edges[2 * k + 1]) for k in range(len(edges) // 2)]
+
+
+_NOT_SPOKEN = re.compile(r"[\W_]+", re.U)  # punctuation, spaces, emojis: not counted when matching text to speech
+
+
+def align_lines(ffmpeg, wav, lines, segments):
+    """[(start, end)] of each of `lines` in a narration that reads them one after another, from the narration's word
+    timestamps (Whisper): the text of the lines is matched character by character to what Whisper heard (it may spell
+    words differently - the parts that agree anchor the rest), and every cut between two lines moves to the pause
+    nearest to it. None when the transcript is empty."""
+    import difflib
+    heard, times = "", []  # the characters Whisper heard and the time of each
+    for seg in segments:
+        for w in (seg["words"] or [{"start": seg["start"], "end": seg["end"], "word": seg["text"]}]):
+            text = _NOT_SPOKEN.sub("", w["word"])
+            heard += text
+            times += [w["start"] + (w["end"] - w["start"]) * (k + 0.5) / len(text) for k in range(len(text))]
+    written = [_NOT_SPOKEN.sub("", x) or "_" for x in lines]
+    if not times or not lines:
+        return None
+    full = "".join(written)
+    anchors = [(0, 0)]  # (index in the written text, index in what was heard) where the two agree
+    for a, b, n in difflib.SequenceMatcher(None, full, heard, autojunk=False).get_matching_blocks():
+        if n:
+            anchors += [(a, b), (a + n, b + n)]
+    anchors.append((len(full), len(heard)))
+
+    def heard_at(i):  # the heard index of written index i, between the anchors around it
+        lo = max((x for x in anchors if x[0] <= i), key=lambda x: x[0])
+        hi = min((x for x in anchors if x[0] >= i), key=lambda x: x[0])
+        if hi[0] == lo[0]:
+            return lo[1]
+        return lo[1] + (hi[1] - lo[1]) * (i - lo[0]) / (hi[0] - lo[0])
+
+    total, sil = _silences(ffmpeg, wav)
+    gaps = [(a, b) for a, b in sil if a > 0.05 and b < total - 0.05]
+    cuts, used = [], 0
+    for line in written[:-1]:  # the cut after each line but the last
+        used += len(line)
+        k = min(max(int(round(heard_at(used))), 1), len(times) - 1)
+        t = (times[k - 1] + times[k]) / 2
+        near = min(gaps, key=lambda g: abs((g[0] + g[1]) / 2 - t), default=None)
+        if near and abs((near[0] + near[1]) / 2 - t) <= 0.6 and near not in cuts:
+            cuts.append(near)
+        else:
+            cuts.append((t, t))
+    first = max(times[0] - 0.15, 0.0)
+    last = min(times[min(max(int(round(heard_at(len(full)))), 1), len(times)) - 1] + 0.25, total)
+    edges = [first] + [x for c in cuts for x in c] + [last]
+    return [(edges[2 * k], max(edges[2 * k + 1], edges[2 * k] + 0.1)) for k in range(len(lines))]
+
+
+CTA = re.compile(r"チャンネル登録|高評価|ハイプ|グッドボタン|通知(を|の)?(オン|設定)|subscribe|like and share|"
+                 r"구독|좋아요|订阅|点赞|đăng ký kênh", re.I)
+
+
+def clean_screen_lines(lines):
+    """On-screen lines as they should be read: emojis and symbols dropped (a voice reads a smiley as a laugh), and
+    the creator's own "subscribe / like" lines left out."""
+    out = []
+    for a, b, text in lines:
+        if CTA.search(text):
+            continue
+        text = "".join(c for c in text if unicodedata.category(c) not in ("So", "Sk", "Cs", "Co")
+                       and c not in "\u200d\ufe0f\u20e3").strip()
+        if _NOT_SPOKEN.sub("", text):
+            out.append((a, b, text))
+    return out
+
+
+def text_language(lines):
+    """"ja" / "ko" / "zh" when the lines are written in that script, else ""."""
+    text = "".join(lines)
+    if re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
+    if re.search(r"[\uac00-\ud7af]", text):
+        return "ko"
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh"
+    return ""
+
+
+def place_spans(ffmpeg, wav, spans, starts, length, dst):
+    """Each piece of `wav` played at its own start time (later when the one before is still talking); pieces that no
+    longer fit in the clip are dropped. Returns how many pieces play, 0 when `dst` could not be made."""
+    graph, labels, t = [], [], 0.0
+    for k, ((a, b), want) in enumerate(zip(spans, starts)):
+        at = max(want, t)
+        if at + (b - a) > length - 0.2:
+            break
+        a0, ms = max(a - 0.05, 0), int(at * 1000)
+        graph.append(f"[0:a]atrim={a0:.3f}:{b + 0.12:.3f},asetpts=PTS-STARTPTS,afade=t=in:d=0.03,adelay={ms}|{ms}[l{k}]")
+        labels.append(f"[l{k}]")
+        t = at + (b - a) + 0.2
+    if not labels:
+        return 0
+    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0,apad,atrim=duration={length:.3f}[a]")
+    r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", wav, "-filter_complex", ";".join(graph),
+                     "-map", "[a]", "-ac", "2", "-ar", "48000", dst])
+    return len(labels) if r.returncode == 0 and os.path.isfile(dst) else 0
+
+
 # ---------- 6. render ----------
-def _video_chain(i, W, H, keys, mode, bars, fps):
-    """Filters turning input i into a 1080x1920 picture labelled [v{i}]."""
+def _video_chain(i, W, H, keys, mode, bars, fps, size=(OUT_W, OUT_H)):
+    """Filters turning input i into a picture of `size` (1080x1920 for 9:16) labelled [v{i}]."""
+    OW, OH = size
     pre = f"[{i}:v]" + (f"crop={bars[0]}:{bars[1]}:{bars[2]}:{bars[3]}," if bars else "")
     tail = f"setsar=1,fps={fps},setpts=PTS-STARTPTS"
     if mode == "fit":  # the whole frame over a blurred, zoomed copy of itself
-        return (f"{pre}split[b{i}][f{i}];[b{i}]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,"
-                f"crop={OUT_W}:{OUT_H},gblur=sigma=40[bg{i}];[f{i}]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease[fg{i}];"
+        return (f"{pre}split[b{i}][f{i}];[b{i}]scale={OW}:{OH}:force_original_aspect_ratio=increase,"
+                f"crop={OW}:{OH},gblur=sigma=40[bg{i}];[f{i}]scale={OW}:{OH}:force_original_aspect_ratio=decrease[fg{i}];"
                 f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,{tail}[v{i}]")
-    if W / H > OUT_W / OUT_H:  # wider than 9:16: move a full-height window
-        crop_w = editor._even(H * OUT_W / OUT_H)
+    if W / H > OW / OH:  # wider than the frame: move a full-height window
+        crop_w = editor._even(H * OW / OH)
         crop = f"crop=w={crop_w}:h={H}:x='{_x_expr(keys, crop_w, W)}':y=0"
     else:
-        crop = f"crop=w={W}:h={min(editor._even(W * OUT_H / OUT_W), H)}:x=0:y=(ih-oh)/2"
-    return f"{pre}{crop},scale={OUT_W}:{OUT_H}:flags=lanczos,{tail}[v{i}]"
+        crop = f"crop=w={W}:h={min(editor._even(W * OH / OW), H)}:x=0:y=(ih-oh)/2"
+    return f"{pre}{crop},scale={OW}:{OH}:flags=lanczos,{tail}[v{i}]"
 
 
-def render(ffmpeg, src, dst, info, parts, keys_list, subs_file, on_progress, should_cancel, mode="face", bars=None):
+def render(ffmpeg, src, dst, info, parts, keys_list, subs_file, on_progress, should_cancel, mode="face", bars=None,
+           voice=None, size=(OUT_W, OUT_H)):
     """`parts`: [(start, end)] of the source, joined in order (one part = one continuous clip);
-    `keys_list`: the crop path of each part (face mode)."""
+    `keys_list`: the crop path of each part (face mode); `voice`: a voiceover played over the clip, the clip's own
+    sound ducked under it."""
     W, H = (bars[0], bars[1]) if bars else (info["width"], info["height"])
     src, dst = os.path.abspath(src), os.path.abspath(dst)  # ffmpeg runs in the temp folder
     workdir = tempfile.mkdtemp(prefix="grabber-smartcut-")
     try:
         fps = round(min(info.get("fps") or 30, 60), 3)
-        label, enc_args, pix = editor._encoder_args(ffmpeg, OUT_W, OUT_H, fps)
+        label, enc_args, pix = editor._encoder_args(ffmpeg, size[0], size[1], fps)
         cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y"]
         graph, fade = [], 0.03
         for i, (start, end) in enumerate(parts):
             d = end - start
             cmd += ["-ss", f"{start:.3f}", "-t", f"{d:.3f}", "-i", src]
-            graph.append(_video_chain(i, W, H, keys_list[i] if i < len(keys_list) else [(0.0, 0.5)], mode, bars, fps)
+            graph.append(_video_chain(i, W, H, keys_list[i] if i < len(keys_list) else [(0.0, 0.5)], mode, bars, fps, size)
                          .replace(f"[v{i}]", f",trim=duration={d:.3f}[v{i}]"))
             audio = f"[{i}:a:0]aresample=48000," if info.get("hasAudio") else f"anullsrc=r=48000:cl=stereo,"
             graph.append(f"{audio}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={d:.3f},"
@@ -1024,10 +1384,20 @@ def render(ffmpeg, src, dst, info, parts, keys_list, subs_file, on_progress, sho
         if subs_file:
             shutil.copy(subs_file, os.path.join(workdir, "subs.ass"))
         graph.append(f"[vc]{'ass=subs.ass,' if subs_file else ''}format={pix}[v]")
+        out_a = "[ac]"
+        if voice:
+            total = sum(e - s for s, e in parts)
+            cmd += ["-i", os.path.abspath(voice)]
+            graph += [f"[{n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,"
+                      f"atrim=duration={total:.3f},asplit=2[vo][key]",
+                      # the clip's sound stays quiet under the voice and comes back up in the pauses
+                      "[ac]volume=0.55[acq];[acq][key]sidechaincompress=threshold=0.015:ratio=10:attack=15:release=350[duck]",
+                      "[vo]volume=1.6[vol];[duck][vol]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[am]"]
+            out_a = "[am]"
         with open(os.path.join(workdir, "graph.txt"), "w", encoding="utf-8") as f:
             f.write(";\n".join(graph))
         total = sum(e - s for s, e in parts)
-        cmd += ["-/filter_complex", "graph.txt", "-map", "[v]", "-map", "[ac]", *enc_args,
+        cmd += ["-/filter_complex", "graph.txt", "-map", "[v]", "-map", out_a, *enc_args,
                 "-c:a", "aac", "-b:a", "192k", *editor.STRIP_ARGS, "-movflags", "+faststart",
                 "-progress", "pipe:1", "-nostats", dst]
         editor._run_ffmpeg(cmd, workdir, total, dst, on_progress, should_cancel)

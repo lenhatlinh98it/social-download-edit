@@ -481,15 +481,15 @@
                   <span class="music-name" id="logoName">No logo</span>
                   <button class="icon-btn" id="logoRemove" title="Remove this image"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
                 </div>
-                <button class="btn ghost sm" id="logoAdd" title="A logo, a banner, a background for the top or bottom…">+ Add image (png, jpg, webp)</button>
                 <div class="music-ctl">
                   <div class="sliders">
-                    <div class="slider-row"><span>Size</span><input type="range" id="logoSize" min="5" max="100" step="1" value="40"><b class="mono" id="logoSizeVal">40%</b></div>
+                    <div class="slider-row"><span>Size</span><input type="range" id="logoSize" min="5" max="300" step="1" value="40"><b class="mono" id="logoSizeVal">40%</b></div>
                     <div class="slider-row"><span>Opacity</span><input type="range" id="logoOpacity" min="5" max="100" step="5" value="100"><b class="mono" id="logoOpacityVal">100%</b></div>
                   </div>
-                  <div class="pos-row"><span>Position</span><div class="pos-grid" data-target="image"></div><span class="ed-hint">or drag it on the output</span></div>
+                  <div class="pos-row"><span>Position</span><div class="pos-grid" data-target="image"></div><span class="ed-hint">or drag it on the output - it can go past the edges</span></div>
                 </div>
               </div>
+              <button class="btn ghost sm" id="logoAdd" title="A logo, a banner, a background for the top or bottom… (you can pick several)">+ Add image (png, jpg, webp)</button>
             </div>
             <div class="ed-group">
               <div class="ed-title">Speed <span class="mono" id="speedVal">1×</span></div>
@@ -674,10 +674,29 @@
               </div>
             </div>
             <div class="ed-group">
-              <div class="ed-title">Reframe to 9:16</div>
+              <div class="ed-title">Frame</div>
+              <div class="chips" id="scFrame" title="The shape of the clips. 9:16 fills a phone (TikTok, Reels, Shorts); 4:5 and 4:3 keep more of a wide video (4:5: Facebook / Instagram feed)"><button data-f="9:16" class="on">9:16</button><button data-f="4:5">4:5</button><button data-f="4:3">4:3</button></div>
+              <div class="ed-title">Reframe</div>
               <div class="chips" id="scReframe"><button data-r="face" class="on">Follow faces</button><button data-r="action" title="Follow what moves - hands at work, a car being washed, someone walking. For videos without faces">Follow action</button><button data-r="center">Centre</button><button data-r="fit" title="The whole frame on a blurred background - for slides, screen recordings and text">Fit + blur</button></div>
               <label class="ed-check"><input type="checkbox" id="scSubs" checked> Captions — words light up as they are spoken</label>
               <div class="chips" id="scSubPos"><button data-p="bottom" class="on">Bottom</button><button data-p="middle">Middle</button><button data-p="top">Top</button></div>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">AI voiceover</div>
+              <label class="ed-check" title="Gemini looks at each clip (a few frames and what is said) and writes a commentary: a hook, context, a reaction, a question. AI Studio reads it over the clip and the clip's own sound gets quieter under the voice. Captions follow the voiceover."><input type="checkbox" id="scVo"> Add an AI commentary over each clip</label>
+              <div id="scVoBox" hidden>
+                <label class="ed-field">How much it talks
+                  <select id="scVoAmount"><option value="screen">Read the text on the video — each line when it appears</option><option value="light">A little — hook, one remark, a question (keeps ASMR / the clip's sound)</option>
+                    <option value="full">A lot — commentary over the whole clip</option></select></label>
+                <label class="ed-field">Commentary language
+                  <select id="scVoLang"><option value="">Same as the video</option><option value="en">English</option>
+                    <option value="vi">Vietnamese</option><option value="ja">Japanese</option><option value="ko">Korean</option>
+                    <option value="zh">Chinese</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
+                    <option value="de">German</option><option value="fr">French</option></select></label>
+                <label class="ed-field">Voice<input id="scVoice" list="stVoices" spellcheck="false"></label>
+                <label class="ed-field">How it reads<textarea id="scVoStyle" rows="3" spellcheck="false"></textarea></label>
+                <div class="muted">Uses your Gemini key and the Chrome profile chosen in the Story tab (AI Studio).</div>
+              </div>
             </div>
             <div class="ed-group">
               <div class="ed-title">AI (runs on this computer)</div>
