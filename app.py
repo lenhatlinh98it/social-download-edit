@@ -57,6 +57,10 @@ else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
 ICON_FILE = os.path.join(BASE_DIR, "assets", "icon.ico")
+FONT_DIR = os.path.join(BASE_DIR, "assets", "fonts")  # Japanese fonts shipped with the app (OFL / Apache, licences beside them)
+BUNDLED_FONTS = {"NotoSansJP-Bold.otf": "Noto Sans JP Bold (JP)", "MPLUSRounded1c-Bold.ttf": "M PLUS Rounded 1c Bold (JP)",
+                 "ZenMaruGothic-Bold.ttf": "Zen Maru Gothic Bold (JP)", "DelaGothicOne-Regular.ttf": "Dela Gothic One (JP)",
+                 "KosugiMaru-Regular.ttf": "Kosugi Maru (JP)"}
 FFMPEG_DIR = os.path.join(BASE_DIR, "bin")  # filled by setup.ps1; falls back to ffmpeg on PATH
 APP_ID = "grabber.shorts-reels-downloader"
 SAVED_FILE = os.path.join(facebook.DATA_DIR, "saved.json")
@@ -1695,7 +1699,9 @@ class Api:
                     path = value if os.path.isabs(value) else os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", value)
                     if os.path.splitext(path)[1].lower() in (".ttf", ".otf", ".ttc") and os.path.isfile(path):
                         fonts[re.sub(r"\s*\((TrueType|OpenType)\)$", "", name)] = path
-            self._fonts = [{"name": n, "path": p} for n, p in sorted(fonts.items(), key=lambda kv: kv[0].lower())]
+            bundled = [{"name": n, "path": os.path.join(FONT_DIR, f)} for f, n in BUNDLED_FONTS.items()
+                       if os.path.isfile(os.path.join(FONT_DIR, f))]
+            self._fonts = bundled + [{"name": n, "path": p} for n, p in sorted(fonts.items(), key=lambda kv: kv[0].lower())]
         return self._fonts
 
     def font_url(self, path):
