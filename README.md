@@ -1,252 +1,459 @@
 # Grabber
 
-Windows desktop app for short-form video work: list and batch-download Shorts / Reels from YouTube, Facebook, Douyin and Instagram, edit them, cut long videos into vertical shorts with local AI, turn a script into an animated story video, and post them to TikTok on a schedule — plus a research tool that finds YouTube channels that are not on TikTok yet.
+Ứng dụng Windows cho người làm video ngắn (TikTok, Reels, Shorts). Grabber làm được những việc sau:
+- Tải hàng loạt Shorts / Reels từ YouTube, Facebook, Douyin, Instagram.
+- Chỉnh sửa video.
+- Cắt video dài thành nhiều video dọc bằng AI.
+- Biến kịch bản thành video hoạt hình có giọng đọc.
+- Đăng TikTok theo lịch.
+- Tìm kênh YouTube chưa có mặt trên TikTok.
 
-Requires **Windows 10/11 (64-bit)** and an internet connection.
+Cần **Windows 10/11 (64-bit)** và có kết nối internet.
 
-![Fetching a YouTube Shorts channel: views, length and upload time on every card](docs/images/fetch.jpg)
+![Tải danh sách Shorts của một kênh YouTube: lượt xem, độ dài, thời gian đăng trên mỗi thẻ](docs/images/fetch.jpg)
 
-## What it does
+---
 
-- **Download** — paste a channel / page / profile link, see every video with views, length and how long ago it was posted, pick and download.
-- **Edit** — crop, zoom, color, several texts and images, music, speed, clips joined at the end… one video or a queue of several, with presets, batch and merge.
-- **Smart cut** — turn a long 16:9 video (a file or a YouTube / Douyin link) into a 9:16 series *Part 1, Part 2…* or the best moments, never cut mid-sentence, with word-by-word captions. Runs on your computer.
-- **Story video** — write a script, get a vertical animated story: one main character drawn in Google Flow, scenes that move like hand-drawn animation, real stock footage between them, an AI narrator, music, captions and a DAY / LV counter. Several stories render in a queue.
-- **Post to TikTok** — one video or many at once, each with its own caption, Gemini-suggested hashtags and schedule (e.g. every day at 11:00, 18:00 and 21:00), through Chrome Portable profiles with a VPN check.
-- **Research** — score hot niches, find young fast-growing Shorts (or long-video) channels and check whether they are already on TikTok.
-- **Sync** — share saved channels, downloads, posts, research and presets between two PCs through a private GitHub repo, encrypted.
+## Mục lục
 
-## Supported sources
+1. [Cài đặt](#1-cài-đặt)
+2. [Thiết lập lần đầu (tab Settings)](#2-thiết-lập-lần-đầu-tab-settings)
+3. [Tải video (YouTube / Facebook / Douyin / Instagram)](#3-tải-video)
+4. [Saved và Downloaded](#4-saved-và-downloaded)
+5. [Editor: chỉnh sửa video](#5-editor-chỉnh-sửa-video)
+6. [Smart cut: cắt video dài thành video ngắn](#6-smart-cut-cắt-video-dài-thành-video-ngắn)
+7. [Story: kịch bản → video hoạt hình](#7-story-kịch-bản--video-hoạt-hình)
+8. [Stickman: video vẽ bằng code](#8-stickman-video-vẽ-bằng-code)
+9. [Đăng lên TikTok](#9-đăng-lên-tiktok)
+10. [Research: tìm kênh chưa có trên TikTok](#10-research-tìm-kênh-chưa-có-trên-tiktok)
+11. [Accounts, Sync, Logs](#11-accounts-sync-logs)
+12. [Câu hỏi thường gặp / lỗi hay gặp](#12-câu-hỏi-thường-gặp--lỗi-hay-gặp)
+13. [Dành cho người phát triển](#13-dành-cho-người-phát-triển)
 
-| Platform | What to paste | Notes |
+---
+
+## 1. Cài đặt
+
+### Cách A: nhận file `Grabber.zip` (dễ nhất)
+
+1. Giải nén `Grabber.zip` vào một thư mục cố định, ví dụ `D:\Grabber`. **Đừng chạy thẳng trong file zip.**
+2. Mở `Grabber.exe` trong thư mục vừa giải nén.
+3. Nếu Windows hiện "Windows protected your PC", bấm **More info → Run anyway**.
+4. Nếu máy chưa có **Microsoft Edge WebView2** (thường Windows 11 đã có sẵn), tải và cài từ trang của Microsoft rồi mở lại app.
+
+Bản zip đã kèm ffmpeg và không cần license key.
+
+### Cách B: cài từ mã nguồn
+
+1. Clone repo này.
+2. Bấm đúp **`setup.bat`**. Script sẽ:
+   - cài Python 3.12 (qua winget) nếu máy chưa có Python 3.10–3.13
+   - tạo `.venv` và cài các thư viện trong `requirements.txt`
+   - cài Chromium cho Facebook / Douyin / Instagram
+   - tải ffmpeg bản portable vào `bin\`
+   - cài WebView2 nếu thiếu
+   - tạo shortcut **Grabber** ngoài Desktop
+3. Mở **Grabber** từ Desktop, hoặc chạy `run.bat`.
+
+Muốn sửa lỗi hay cập nhật thì chạy lại `setup.bat` bất cứ lúc nào.
+
+### Phần mềm phụ (chỉ cần cho một số chức năng)
+
+| Phần mềm | Cần cho | Ghi chú |
 |---|---|---|
-| **YouTube Shorts** | Channel URL, e.g. `https://www.youtube.com/@channel/shorts` | Uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
-| **YouTube long videos** | Channel URL without `/shorts`, e.g. `https://www.youtube.com/@channel` | Lists the Videos tab. Pick one and press **Smart cut** to cut it; once clips are made it counts as downloaded |
-| **Facebook Reels** | Page URL, e.g. `https://www.facebook.com/page/reels` | Sign in to Facebook inside the app |
-| **Douyin** | User URL, e.g. `https://www.douyin.com/user/MS4wLjABAAAA...` | Guests see ~20 latest videos; sign in for the full list |
-| **Instagram Reels** | Profile URL, e.g. `https://www.instagram.com/username/reels/` | Guests see ~12 latest reels; sign in for the full list. Saved in 1080p when available |
+| [Google Chrome Portable](https://portableapps.com/apps/internet/google_chrome_portable) | Đăng TikTok, Story, Stickman, AI voiceover của Smart cut, Research | Mỗi profile Chrome là một tài khoản riêng |
+| [Ollama](https://ollama.com) + `ollama pull qwen2.5vl:3b` | Smart cut (không bắt buộc) | AI chạy trên máy, giúp chọn đoạn hay và đoán vật cần theo dõi chính xác hơn |
+| Gemini API key (miễn phí) | Hashtag, Story, AI voiceover | Lấy ở [Google AI Studio](https://aistudio.google.com) → *Get API key* |
+| Pixabay API key (miễn phí) | Stock footage trong Story | Đăng nhập Pixabay → trang *API docs*, key hiện ở đó |
+| YouTube Data API v3 key (miễn phí) | Research | Google Cloud Console → bật *YouTube Data API v3* → *Credentials* → *Create API key* |
 
-Each card shows the views (likes on Douyin), the **length** (`1m30s`, `59s`, `17m20s`) and the **upload time** (`6 hours ago`, `3 days ago`; hover for the exact date):
+---
 
-| Platform | Where length and upload time come from |
+## 2. Thiết lập lần đầu (tab Settings)
+
+Làm một lần, các chức năng phía sau sẽ dùng lại.
+
+1. **Chrome Portable folder** → bấm **Choose folder**, chọn thư mục `GoogleChromePortable`. Các profile Chrome sẽ hiện ra trong mục **Profiles**.
+2. Ở **Profiles**, chọn quốc gia mà VPN của từng profile phải hiện (app tự đoán từ tên profile, ví dụ `TT-JP-Leather` → JP). Nếu không dùng VPN thì chọn *No VPN check*.
+3. Ở **Hashtags**, dán **Gemini API key** rồi bấm **Add key**. Nên thêm nhiều key: khi một key hết lượt miễn phí, app tự chuyển sang key kế tiếp.
+4. Ở **Stock footage** (cho Story), dán **Pixabay API key** rồi bấm **Save key**.
+5. Mở từng profile Chrome Portable và **đăng nhập sẵn**:
+   - profile đăng TikTok: đăng nhập TikTok
+   - profile dùng cho Story / AI voiceover: đăng nhập Google, mở thử [Flow](https://labs.google/fx/tools/flow) và [AI Studio](https://aistudio.google.com) một lần để đồng ý điều khoản
+   - profile tên **Research**: đăng nhập TikTok, dùng cho chức năng Research
+
+> ⚠️ **Tắt hết cửa sổ Chrome Portable trước khi app dùng Chrome** (đăng bài, Story, Research). App phải tự mở Chrome ở chế độ điều khiển. Chrome bạn mở tay thì app không điều khiển được.
+
+---
+
+## 3. Tải video
+
+Các tab **YouTube**, **Facebook**, **Douyin**, **Instagram** dùng giống nhau:
+
+1. Dán link kênh / trang / profile vào ô trên cùng, bấm **Fetch**.
+2. Mỗi thẻ video hiện lượt xem (Douyin hiện lượt thích), **độ dài** (`1m30s`, `59s`…) và **thời gian đăng** (`6 hours ago`; rê chuột lên để xem ngày giờ chính xác).
+3. Tick các video muốn lấy, bấm tải. Tên file đặt theo tiêu đề hoặc caption của video.
+4. Video đã tải (hoặc đã bấm **Add to downloaded**) sẽ tự ẩn ở lần Fetch sau.
+
+| Nền tảng | Dán link dạng | Ghi chú |
+|---|---|---|
+| **YouTube Shorts** | `https://www.youtube.com/@kenh/shorts` | |
+| **YouTube video dài** | `https://www.youtube.com/@kenh` (không có `/shorts`) | Hiện tab Videos. Chọn một video rồi bấm **Smart cut** để cắt |
+| **Facebook Reels** | `https://www.facebook.com/page/reels` | Bấm **Connect Facebook** để đăng nhập trong app trước |
+| **Douyin** | `https://www.douyin.com/user/MS4wLjABAAAA...` | Chưa đăng nhập chỉ thấy khoảng 20 video mới nhất |
+| **Instagram Reels** | `https://www.instagram.com/username/reels/` | Chưa đăng nhập chỉ thấy khoảng 12 reel mới nhất. Tải 1080p khi có |
+
+YouTube Shorts không có sẵn độ dài và ngày đăng. Nếu đã nhập YouTube API key (key của Research) thì app điền hết một lần; nếu chưa có key thì app tra từng thẻ đang hiện trên màn hình, chậm hơn.
+
+Nút **yt-dlp** ở góc trên bên phải dùng để cập nhật bộ tải. Khi YouTube tải lỗi, bấm nút này trước tiên.
+
+![Video dài của một kênh YouTube: chọn một video rồi bấm Smart cut](docs/images/youtube-long.jpg)
+
+---
+
+## 4. Saved và Downloaded
+
+- **Saved**: nút ★ cạnh nút Fetch lưu link kênh lại để lần sau mở nhanh.
+- **Downloaded**: danh sách mọi video đã tải, kèm các profile TikTok mà video đã được đăng. Tick nhiều video rồi:
+  - **Edit selected**: mở tất cả trong Editor (hàng đợi)
+  - **Post selected**: đăng hàng loạt lên TikTok
+
+---
+
+## 5. Editor: chỉnh sửa video
+
+Tab **Editor** có các chế độ trên thanh trên cùng: **Edit · Batch · Merge · Smart cut · Story · Stickman**.
+
+![Editor với hàng đợi hai video: Apply to all, Export all, Post all](docs/images/editor.jpg)
+
+### Edit (sửa từng video)
+
+1. Bấm **Open video**, hoặc kéo thả file video vào cửa sổ.
+2. Chỉnh ở panel bên phải:
+   - cắt khung theo tỉ lệ hoặc tự do
+   - zoom, có thể cho zoom chuyển động (*Animate zoom over the clip*)
+   - xoay / lật, cắt đầu cuối (trim)
+   - màu sắc và filter có sẵn, tốc độ, âm lượng
+   - nhạc nền (*Mute original audio* để tắt tiếng gốc), fade
+3. **Text và ảnh**: thêm bao nhiêu cũng được (banner trên/dưới, tên kênh, tiêu đề hook, logo…).
+   - Bấm vào một lớp trên khung xem trước để chọn, rồi kéo đến chỗ muốn đặt.
+   - Ảnh kéo được ra ngoài khung và phóng to đến 300%.
+   - Ảnh luôn nằm dưới chữ.
+   - Có sẵn font tiếng Nhật (hiện đầu danh sách font).
+4. **Join clips at the end**: nối thêm clip vào cuối (outro, phần 2). Mọi chỉnh sửa áp dụng cho cả video sau khi nối.
+5. Đặt **File name**. Nên giữ tick *Remove metadata*. Bấm Export.
+
+![Ba lớp chữ và một logo, mỗi lớp được kéo vào vị trí trên khung xem trước](docs/images/editor-layers.jpg)
+
+**Hàng đợi.** Khi mở nhiều video cùng lúc, mỗi video giữ chỉnh sửa riêng:
+- **Apply to all**: chép chỉnh sửa hiện tại sang các video khác (trim vẫn riêng từng video).
+- **Export all**: xuất lần lượt từng video.
+- **Post all**: đăng các file đã xuất lên TikTok.
+
+Undo/Redo và phím tắt: bấm nút bàn phím trên thanh Editor để xem (`Space` phát/dừng, `I`/`O` đặt điểm trim, `Ctrl+Z`/`Ctrl+Y`…).
+
+### Batch
+
+Lưu một bộ chỉnh sửa thành **preset**, rồi áp preset đó cho nhiều video một lần.
+
+### Merge
+
+Ghép nhiều clip thành một video. Chọn kiểu nền (nền mờ, viền đen, hoặc crop) và có thể bật crossfade giữa các clip.
+
+---
+
+## 6. Smart cut: cắt video dài thành video ngắn
+
+Cắt một video ngang dài thành nhiều video ngắn: theo dạng **series Part 1, Part 2…** hoặc **best moments**. Không bao giờ cắt giữa câu, và có phụ đề chạy theo từng chữ. Phần AI chạy ngay trên máy bạn.
+
+![Smart cut: video 13 phút được cắt thành Part 1/2 và Part 2/2](docs/images/smartcut.jpg)
+
+### Cách dùng
+
+1. Vào **Editor → Smart cut**, chọn nguồn bằng một trong ba cách:
+   - **Choose video…**: chọn file trên máy
+   - dán **link YouTube / Douyin** rồi bấm **Use link** (app tự tải về `<thư mục tải>\Smart cut\`)
+   - bấm **Smart cut** trên một video dài trong tab YouTube hoặc Research
+2. Chọn kiểu video ngắn (**Shorts**):
+   - **Series (Part 1, 2…)**: giữ các đoạn quan trọng theo đúng thứ tự câu chuyện, chia thành N phần. Có thể hiện nhãn "Part 1/3" ở đầu mỗi phần.
+   - **Best moments**: mỗi video là một bản tổng hợp các khoảnh khắc hay nhất, lấy đều từ đầu đến cuối video gốc.
+   - **How many parts**: số video muốn tạo. **Length of each short**: 1 phút / 1:30 / 2 phút / 2:30.
+3. Chọn **Frame** (tỉ lệ khung):
+   - **9:16** (TikTok, Reels, Shorts)
+   - **4:5** (feed Facebook / Instagram)
+   - **4:3**
+4. Chọn **Reframe** (cách lấy khung từ video ngang):
+   - **Follow faces**: bám theo khuôn mặt. Hợp với video có người nói.
+   - **Follow action**: bám theo chỗ có chuyển động (tay đang làm, xe đang rửa, người đang đi). Hợp với video **không có mặt người** (nấu ăn, ASMR, POV). Chạy chậm hơn nhưng chính xác.
+   - **Centre**: lấy giữa khung.
+   - **Fit + blur**: giữ nguyên cả khung trên nền mờ. Hợp với slide, quay màn hình, video nhiều chữ.
+5. **Captions**: phụ đề sáng lên theo từng chữ đang đọc; chọn vị trí Bottom / Middle / Top.
+6. **AI voiceover** (không bắt buộc): tick *Add an AI commentary over each clip*, rồi chọn **How much it talks**:
+
+   | Lựa chọn | Hoạt động |
+   |---|---|
+   | **Read the text on the video** | AI đọc chữ có sẵn trên video (caption, chú thích), mỗi dòng đọc đúng lúc nó hiện ra. Hợp với video có chữ nhưng không có lời. |
+   | **A little** | Chỉ khoảng 3 câu: hook, một nhận xét, một câu hỏi. Giữ được âm thanh gốc (ASMR). |
+   | **A lot** | Bình luận suốt cả clip. |
+
+   - **Commentary language**: ngôn ngữ đọc. Nếu chữ trên video đã đúng ngôn ngữ này thì app không dịch lại.
+   - **Voice** / **How it reads**: chọn giọng AI Studio và cách đọc.
+   - Cần: Gemini key và profile Chrome đã chọn ở tab **Story** (đăng nhập Google, đã mở AI Studio). Tiếng gốc của clip tự nhỏ đi khi giọng AI đọc.
+7. **AI (runs on this computer)**:
+   - **Speech model**: `small` (nhanh), `medium`, hoặc `large-v3-turbo` (chính xác nhất, cần card NVIDIA). Chọn *Off* nếu video không có lời; khi đó không có phụ đề.
+   - **Spoken language**: để *Detect* hoặc chọn đúng ngôn ngữ của video.
+   - **Pick the moments with a local LLM (Ollama)**: nếu đã cài Ollama, AI sẽ chọn đoạn hay và viết caption. Không cài thì app tự chọn bằng quy tắc có sẵn.
+8. Bấm **Make clips**. Các clip được lưu trong thư mục `<tên video> - smart cut` cạnh video gốc. Bấm **Open all in Editor** để sửa tiếp hoặc **Post all to TikTok** để đăng.
+
+![Tuỳ chọn Smart cut với Follow action](docs/images/smartcut-action.jpg)
+
+**Mẹo**
+- Lần chạy thứ hai trên cùng một video nhanh hơn nhiều, vì phần nhận giọng, cảnh cắt và chuyển động đã được lưu cache.
+- Máy có card NVIDIA (CUDA 12 / cuDNN 9) thì nhận giọng nhanh hơn; không có thì app tự chạy bằng CPU.
+- Lần đầu dùng mỗi speech model, app tải model về (vài trăm MB).
+
+---
+
+## 7. Story: kịch bản → video hoạt hình
+
+Dán kịch bản, app làm ra một video dọc hoàn chỉnh:
+- có nhân vật chính vẽ bằng Google Flow, cảnh chuyển động như hoạt hình vẽ tay
+- xen stock footage thật
+- có giọng đọc AI, nhạc nền và phụ đề
+
+![Các khung hình của một video Story hoàn chỉnh](docs/images/story-frames.jpg)
+
+**Cần chuẩn bị:**
+- Chrome Portable có một profile **đã đăng nhập Google**, đã mở Flow và AI Studio một lần
+- Gemini API key và Pixabay API key (tab Settings)
+
+![Story: nhân vật, kịch bản và các cảnh, cài đặt giọng và nhạc](docs/images/story.jpg)
+
+### Cách dùng
+
+1. **Main character** (nhân vật chính):
+   - Chọn **＋ New character**, nhập tên và mô tả ngoại hình (ví dụ *"an ordinary friendly man in his early 30s, plain teal t-shirt"*), rồi bấm **Draw in Flow**. Flow vẽ một sheet nhân vật gồm mặt trước, nghiêng 3/4, nghiêng, sau lưng.
+   - Có thể nhập **Art style**, ví dụ *"3D animated cartoon, soft rounded shapes…"*. Bỏ trống thì dùng hoạt hình 2D.
+   - Hoặc bấm **Use a picture…** để dùng ảnh nhân vật có sẵn.
+   - Hoặc chọn **No character (scenes only)** để làm video chỉ có cảnh, không có nhân vật.
+   - Nhân vật được lưu vào thư viện, lần sau chọn lại trong danh sách.
+2. **Script** (kịch bản):
+   - Nhập **tiêu đề** và dán **lời đọc**, đúng từng chữ, bằng tiếng Anh, mỗi câu một dòng.
+   - Bấm **Split into scenes**: Gemini chia thành các cảnh, khoảng 1–2 câu một hình.
+   - Sửa được từng cảnh: nội dung hình, tiêu đề mở đầu, bộ đếm DAY / LV, chữ nổi (*LEVEL UP!*), kiểu chuyển cảnh.
+3. Panel bên phải:
+   - **Google account**: chọn profile Chrome đã đăng nhập Google.
+   - **Voice / How it reads**: giọng AI Studio và cách đọc. Nên chọn giọng sôi nổi và cách đọc nhanh.
+   - **Music**:
+     - *None*: không nhạc
+     - *Make in Flow Music*: nhập prompt, nên bắt đầu bằng "Instrumental only, no vocals."
+     - *My file*: dùng file nhạc của bạn
+   - **Motion**: *Dynamic* (cắt cảnh, nhấn vào từ khoá, hiệu ứng ánh sáng) hoặc *Simple* (zoom chậm).
+   - **Length**:
+     - *Over 1 minute* luôn ≥ 1:02. Nếu lời đọc ngắn hơn, cuối video quay lại hình mở đầu. Muốn video đẹp thì nên viết kịch bản khoảng 210 từ.
+     - *Short*: dài đúng bằng lời đọc.
+   - **Stock footage**: xen cảnh quay thật từ Pixabay.
+   - **Scene motion**: mỗi cảnh vẽ thêm 1–4 hình rồi phát lặp để tạo chuyển động. Đẹp hơn nhưng lâu hơn. *Scenes at once* là số tab Flow chạy song song; nếu Flow báo *unusual activity* thì giảm xuống.
+   - **Captions**: bật/tắt phụ đề và chọn vị trí.
+   - **Remove the corner mark**: xoá dấu góc của ảnh AI.
+   - **2K pictures**: hình nét hơn nhưng lâu hơn.
+4. Bấm **3 · Render video**. Video được đưa vào **Queue** (hàng đợi): có thể dán tiếp kịch bản khác và bấm Render tiếp. App xử lý lần lượt từng video.
+5. Mỗi video xong có các nút **Open in Editor**, **Post to TikTok**, **Show file**. Bấm **Post all finished** để đăng hết những video đã xong.
+
+**Lưu ý**
+- Video lưu tại `<thư mục tải>\Story video\<tiêu đề>\<tiêu đề>.mp4`, cùng thư mục với hình, giọng, nhạc và `project.json`.
+- Render lại cùng một tiêu đề sẽ **dùng lại** những gì không đổi. Cảnh chỉ được vẽ lại khi bạn sửa mô tả hình của cảnh đó.
+- Video bị dừng hoặc lỗi giữa chừng thì bấm thử lại: app chạy tiếp từ chỗ dừng.
+- Trong lúc Story chạy, **đừng đóng cửa sổ Chrome mà app mở** và đừng dùng profile đó cho việc khác.
+- Nếu Flow / AI Studio hiện hộp thoại điều khoản, bạn bấm đồng ý trong cửa sổ Chrome; app sẽ chờ.
+- Khi đăng TikTok, **bật nhãn "AI-generated content"**.
+
+---
+
+## 8. Stickman: video vẽ bằng code
+
+**Editor → Stickman**: video dạng người que, mọi khung hình được vẽ bằng code, không dùng ảnh AI.
+
+1. Nhập tiêu đề và dán lời đọc, rồi bấm **Split into scenes**. Gemini chọn một mẫu cảnh cho từng câu; bạn đổi được trước khi render.
+2. **Voice**: chọn *AI Studio reads it* (cần profile Chrome đăng nhập Google) hoặc *My voice file*. Nếu dùng file giọng của bạn thì có thể để trống kịch bản: lời trong file sẽ thành kịch bản.
+3. Chọn **Music**, bảng màu (**Look**), **Length**, **Captions**.
+4. Bấm **2 · Render video**.
+
+---
+
+## 9. Đăng lên TikTok
+
+![Đăng hai video theo lịch hằng ngày 11:00, 18:00 và 21:00](docs/images/post-many.jpg)
+
+Cần làm xong [mục 2](#2-thiết-lập-lần-đầu-tab-settings): chọn thư mục Chrome Portable và đăng nhập TikTok trong từng profile.
+
+### Đăng 1 video
+
+Bấm nút **✈** (ở Downloaded, Batch, Merge hoặc Editor):
+1. Chọn **Profile** và sửa **Title / caption**.
+2. Bấm **# Hashtags**: Gemini gợi ý 5 hashtag phổ biến theo thị trường của profile (JP, US…).
+3. Tick **Schedule** nếu muốn hẹn giờ: bước 5 phút, sớm nhất 15 phút từ bây giờ, xa nhất khoảng 30 ngày.
+4. Tick **Stop before Post** nếu muốn tự kiểm tra trong Chrome rồi tự bấm Post.
+
+### Đăng nhiều video
+
+Dùng **Post selected** (Downloaded), **Post all** (hàng đợi Editor, Smart cut) hoặc **Post all finished** (Story):
+- Mỗi video có caption và giờ đăng riêng.
+- Rải giờ theo kiểu *every N minutes/hours* (cách đều từ một giờ bắt đầu), hoặc *each day at* giờ cố định, ví dụ `11:00, 18:00, 21:00`: 30 video sẽ được rải đều trong 10 ngày.
+- **# Hashtags for all**: gợi ý hashtag cho tất cả video cùng lúc.
+
+![Hộp thoại đăng: nút # Hashtags cạnh caption, hẹn giờ](docs/images/post-hashtags.jpg)
+
+### App làm gì khi đăng
+
+1. App mở Chrome Portable và chờ VPN báo đúng quốc gia đã đặt.
+2. App mở TikTok Studio, điền video, caption, giờ hẹn, rồi bấm Post.
+3. Chrome vẫn mở sẵn cho lần đăng sau.
+
+> ⚠️ **Tắt hết Chrome Portable trước lần đăng đầu tiên.** Tự động đăng bài có thể vi phạm điều khoản của TikTok; bạn tự chịu trách nhiệm với tài khoản của mình.
+
+---
+
+## 10. Research: tìm kênh chưa có trên TikTok
+
+Tìm các kênh YouTube Shorts đang lên trong một ngách hot mà **chưa có mặt trên TikTok**.
+
+![Các ngách hot được chấm điểm cho thị trường US](docs/images/research-niches.jpg)
+
+**Cần chuẩn bị:**
+- YouTube Data API v3 key: dán vào ô trên cùng của tab **Research**. Muốn đổi key sau này thì bấm chip *API today*.
+- Một profile Chrome Portable tên **Research** đã đăng nhập TikTok.
+
+### Cách dùng
+
+1. Chọn thị trường (US / UK / DE / JP / KR), bấm **Research niches**: app chấm điểm 10 ngách theo tốc độ tăng view. Bấm lại để chấm 10 ngách kế tiếp. Bạn cũng có thể tự gõ tên ngách.
+2. Bấm **Find channels**: app lọc các kênh Shorts đủ điều kiện:
+   - tạo trong 36 tháng gần đây
+   - 2K–1M subscriber
+   - ≥ 60 % là Shorts
+   - còn hoạt động
+   - đúng ngôn ngữ của thị trường
+3. App kiểm tra tối đa 25 kênh trên TikTok, dùng chính ô tìm kiếm của TikTok: tìm theo handle, tên kênh, tiêu đề video, ảnh đại diện, và so sánh khung hình video.
+4. Mỗi kênh nhận một kết luận:
+   - **On TikTok**: đã có trên TikTok
+   - **Likely on TikTok**: nhiều khả năng đã có
+   - **Check suspects**: có tài khoản nghi ngờ, cần tự kiểm tra
+   - **Only re-uploads**: chỉ có người khác đăng lại, chủ kênh chưa có
+   - **Not on TikTok**: chưa có, đây là cơ hội
+5. App dừng khi đã tìm được 5 kênh chưa có trên TikTok.
+
+![Kết quả: các tài khoản TikTok tìm được và bằng chứng](docs/images/research-channels.jpg)
+
+- Công tắc **Long-video channels**: tìm kênh video dài (4–20 phút, 20+ phút) để cắt bằng Smart cut. Mỗi kênh có nút **Smart cut** mở thẳng video.
+- **Check on TikTok**: kiểm tra riêng một link kênh YouTube.
+- Nếu TikTok bắt đăng nhập, kênh sẽ được đánh dấu **Not verified**: đăng nhập TikTok trong profile **Research** rồi chạy lại.
+- Nếu TikTok hiện captcha, bạn tự giải trong cửa sổ Chrome; app sẽ chờ.
+- Bước kiểm tra TikTok mất vài phút cho mỗi kênh. Nên bấm chạy rồi để máy tự làm.
+
+---
+
+## 11. Accounts, Sync, Logs
+
+### Accounts
+
+Bảng tính nhỏ để quản lý tài khoản, mỗi quốc gia một sheet (bấm **+ Sheet** để thêm). Cột mật khẩu được che, tick *Show passwords* để xem. Có thể dán một khối ô chép từ Google Sheets. Dữ liệu lưu **không mã hoá** trong `accounts.json` trên máy.
+
+![Accounts: mỗi quốc gia một sheet, mật khẩu được che (dữ liệu mẫu)](docs/images/accounts.jpg)
+
+### Sync (đồng bộ giữa 2 máy)
+
+Nút **Sync** ở góc trên đồng bộ các dữ liệu: kênh đã lưu, video đã tải, accounts, lịch sử đăng TikTok, cache research, preset. Dữ liệu được **mã hoá** (AES-GCM) rồi lưu vào một **repo GitHub private**.
+
+1. Tạo repo private (ví dụ `ten-ban/grabber-data`) và một fine-grained token chỉ có quyền với repo đó (*Contents: read and write*).
+2. Trong **Sync**, nhập repo, token và passphrase (≥ 8 ký tự, giống nhau trên cả 2 máy).
+3. **Upload** ở máy này, **Fetch** ở máy kia. File bị thay thế được giữ lại dưới dạng `*.before-sync`.
+
+Đăng nhập, cookie và settings không được đồng bộ; mỗi máy giữ riêng.
+
+![Hộp thoại Sync: repo private, token, passphrase, Upload và Fetch](docs/images/sync.jpg)
+
+### Logs
+
+Ghi lại các hoạt động: tải, xuất, Smart cut, Story, Research và từng bước đăng TikTok (kèm chi tiết lỗi). Có bộ lọc theo nguồn và lọc chỉ lỗi. **Khi gặp lỗi, mở tab Logs và chụp màn hình gửi cho người hỗ trợ.**
+
+---
+
+## 12. Câu hỏi thường gặp / lỗi hay gặp
+
+| Hiện tượng | Cách xử lý |
 |---|---|
-| YouTube | The Shorts tab has neither: with a YouTube API key (the one used by Research) the whole list is filled at once (`videos.list`, 1 unit per 50 videos); without a key, each visible card is looked up with yt-dlp. |
-| Douyin | Part of the list. |
-| Instagram, Facebook | Read from each reel's page for the visible cards, together with the caption. |
+| YouTube Fetch / tải bị lỗi | Bấm nút **yt-dlp** góc trên để cập nhật bộ tải, rồi thử lại |
+| Facebook / Douyin / Instagram chỉ hiện ít video | Đăng nhập (Connect) trong app |
+| "Chrome Portable is not answering" / app không điều khiển được Chrome | Tắt **hết** cửa sổ Chrome Portable rồi chạy lại |
+| Đăng TikTok đứng ở bước kiểm tra VPN | Bật VPN trong profile đó, hoặc đặt đúng quốc gia / *No VPN check* ở tab Settings |
+| Gemini báo hết lượt | Thêm nhiều Gemini key ở tab Settings |
+| Story dừng vì Flow báo *unusual activity* | Đợi một lúc rồi bấm thử lại (app giữ các hình đã vẽ); giảm *Scenes at once* |
+| Chữ tiếng Nhật / Hàn hiện ô vuông | Chọn font có ghi *(JP)* ở đầu danh sách font |
+| Smart cut chạy lâu | Chọn speech model `small`; *Follow action* vốn chậm hơn *Follow faces*; lần chạy thứ hai trên cùng video sẽ nhanh hơn |
 
-![A YouTube channel's long videos: pick one and press Smart cut](docs/images/youtube-long.jpg)
+**Dữ liệu của app nằm ở đâu?**
+- Cài đặt, lịch sử, log, model AI: `%USERPROFILE%\.yt-shorts-downloader\`
+- Video Story và thư viện nhân vật: `<thư mục tải>\Story video\`
 
-Filenames follow the video title or caption. Videos already downloaded (or marked **Add to downloaded**) are hidden on the next fetch.
+---
 
-- **Saved** — the ★ button next to Fetch keeps a channel link for later.
-- **Downloaded** — every downloaded video, with the TikTok profiles it was posted to. Select several to **Edit selected** (opens them in the editor queue) or **Post selected**.
+## 13. Dành cho người phát triển
 
-## Editor
+### Phiên bản (edition)
 
-![Editor with a queue of two videos: Apply to all, Export all, Post all](docs/images/editor.jpg)
+`edition.py` chọn bản build:
+- **owner** (branch `main`): đủ mọi chức năng, có tab **Keys** để tạo license key.
+- **commercial** (branch `commercial`): bị khoá đến khi nhập key, không có Research / Smart cut / Story / Accounts / Sync.
 
-- **Edit** — aspect-ratio or free crop, zoom (including motion zoom), rotate/flip, trim, color + built-in filters, speed, volume, background music, fade, strip metadata; undo/redo and keyboard shortcuts (see the keyboard button on the Editor bar).
-- **Texts and images** — add as many as you need (top / bottom banners, a channel name, a hook title, a footer, logos). Click one on the output preview to select it and drag it into place; the tabs choose which one the panel edits. Images are drawn under the texts. Presets saved with a single text / logo still load.
+Kích hoạt bản commercial:
+1. Người mua gửi **Machine ID** hiện trên màn hình kích hoạt.
+2. Bạn tạo key ở tab **Keys** hoặc bằng lệnh `python tools/keygen.py issue <MACHINE-ID> --note "tên"`.
+3. Người mua dán key vào là xong. Key chỉ chạy trên đúng máy đó.
 
-  ![Three texts and a logo, each dragged into place on the output preview](docs/images/editor-layers.jpg)
-- **Queue** — open several videos at once (drop them on the window, or *Edit selected* in Downloaded). Each box keeps its own edits; **Apply to all** copies the current edits to the others (trims stay per video), **Export all** exports them one after another and **Post all** sends the exported files to TikTok.
-- **Join clips at the end** — in Edit, add one or more clips after the video (an outro, a second part). The edits (crop, texts, music…) then apply to the whole joined video; each video in the queue keeps its own clips.
-- **Batch** — save an edit as a preset and apply it to many videos.
-- **Merge** — combine clips into one video (blurred background, letterbox, or crop; crossfade).
-- **Smart cut** — see below.
-- Drag-and-drop video, music, or a logo image onto the window.
-- Sources above 4K (e.g. 4320×5760 AV1) are exported scaled down to fit 4K, since H.264 encoders stop there.
-- When the app is minimized, finished downloads and exports show a Windows toast.
+Khoá ký nằm ở `%USERPROFILE%\.grabber-keygen\private.key`: **ở ngoài repo, phải backup và không bao giờ chia sẻ.**
 
-## Smart cut (long video → vertical shorts)
-
-![Smart cut: a 13-minute video cut into Part 1/2 and Part 2/2](docs/images/smartcut.jpg)
-
-Owner edition. In **Editor → Smart cut**, choose a video file, paste a **YouTube or Douyin video link**, or press **Smart cut** on a long video fetched from a YouTube channel or found by Research — the video is downloaded into `<download folder>\Smart cut\` (reused next time) and then cut. The clips are saved in a `<video> - smart cut` folder next to it; **Open all in Editor** or **Post all to TikTok** continues from there.
-
-1. **Speech** — the audio is transcribed with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`, `medium` or `large-v3-turbo`), with word timestamps. Transcript, scene cuts and motion are cached per video, so a second run is fast.
-2. **Choosing what to keep**
-   - **Series (Part 1, 2…)** — the important blocks of the whole video in story order, split into N parts of about the chosen length (1 min – 2:30). Sentences are joined into whole thoughts that are never cut, so a part never stops mid-sentence and the next one never starts with its end. Parts are split where the story pauses (a silence, a scene change, a finished thought). Talk-heavy videos weigh the words; footage (ASMR, cooking, gameplay) weighs motion and sound. A **Part 1/3** badge opens each part.
-   - **Best moments** — N highlight reels of about the chosen length (1 min – 2:30). The video is split into equal stretches and each one gives every reel one of its best moments (a 5–8 s shot or a whole thought), so a reel shows every stage of the video in time order — not only its loudest scene. Reels never share a moment.
-   - With [Ollama](https://ollama.com) running and the model pulled (`ollama pull qwen2.5vl:3b`), a local LLM marks the important and filler sentences and writes a caption per part or reel. Without it, the same choice is made with heuristics. (Settings saved with the old default `qwen2.5:7b` switch to it.)
-3. **Reframe to 9:16**
-   - *Follow faces* — YuNet face detection with a steady, smoothed crop that jumps at scene cuts; centre crop when nobody is on screen.
-   - *Follow action* — for videos without faces (hands at work, a car being washed, someone walking): optical flow finds where the action is and keeps one still framing per shot, with a new framing (a cut, never a pan) when the action moves elsewhere for good. With `qwen2.5vl:3b` in Ollama, the model looks at the frame to tell what the hands are working on.
-   - *Centre*, or *Fit + blur* — the whole frame on a blurred background, for slides and screen recordings.
-
-   Black bars in the source are removed first.
-
-   ![Smart cut options with Follow action selected](docs/images/smartcut-action.jpg)
-4. **Captions** — burned-in, a few words at a time, each word lighting up as it is spoken; bottom, middle or top.
-
-Whisper uses an NVIDIA GPU when CUDA 12 / cuDNN 9 are available (for example `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` into `.venv`) and falls back to the CPU otherwise. Models are downloaded on first use into the user data folder.
-
-## Post to TikTok
-
-![Posting two videos with a daily schedule at 11:00, 18:00 and 21:00](docs/images/post-many.jpg)
-
-Post to your TikTok channels, each logged in inside its own profile of **Google Chrome Portable** (with its own VPN extension).
-
-1. Open the **Settings** tab and choose your `GoogleChromePortable` folder — its profiles are listed (from `Data\profile\Local State`).
-2. For each profile, set the country its VPN must show (guessed from names like `TT-JP-Leather`), or *No VPN check*.
-3. Post:
-   - **One video** — the ✈ button in Downloaded, Batch, Merge or the editor: pick the profile, edit the caption, optionally **Schedule** (5-minute steps, at least 15 minutes from now, up to about 30 days ahead).
-   - **Several videos** — *Post selected* in Downloaded, *Post all* in the editor queue or Smart cut: one caption and one time per video. Spread the times *every N minutes/hours* from a start time, or *each day at* fixed times (e.g. `11:00, 18:00, 21:00`) — 30 videos then fill 10 days. The VPN is checked once, then each video is uploaded in its own tab.
-
-**# Hashtags** in the post dialog (and **# Hashtags for all** when posting several videos) asks Google Gemini for 5 widely used TikTok hashtags for the title, in the market of the chosen profile (JP, US…), and puts them at the end of the caption, replacing tags added before. Free Gemini API keys are set in the **Settings** tab — add several, and the next one is used when one runs out of free requests (then the local Ollama model). The same keys are used by Story video.
-
-![Post dialog: # Hashtags next to the caption, scheduled post](docs/images/post-hashtags.jpg)
-
-Grabber starts Chrome Portable with a local remote-debugging port, opens the profile, waits until the exit IP is in the chosen country, then fills TikTok Studio's upload page and presses Post — or stops before Post when *Stop before Post* is ticked, so you can check each tab yourself. Chrome stays open for the next post. **Close every Chrome Portable window before the first post** — a Chrome started without the debugging port cannot be controlled. Posts are logged in `tiktok_posts.json`.
-
-Automating uploads may be against TikTok's terms; you are responsible for the accounts you use.
-
-## Story video (script → animated vertical video)
-
-![Frames of a finished story video: opening title, DAY / LV counter with progress bar, captions](docs/images/story-frames.jpg)
-
-Owner edition. In **Editor → Story**, a script becomes a 9:16 animated story with narration (e.g. *"Day one… Day one hundred…"*).
-
-![Story: the main character sheet, the script and its scenes, voice and music settings](docs/images/story.jpg) Google's web apps do the drawing, the voice and the music in a Chrome Portable profile you choose (signed in to Google): [Flow](https://labs.google/fx/tools/flow) for pictures, [AI Studio](https://aistudio.google.com) for the narration (Gemini TTS) and Flow Music for the background track. They are driven one step at a time, like a person would; terms and picture-rights dialogs wait for you to click them.
-
-1. **Main character** — type a name and a description and Flow draws a character sheet (front, three-quarter, side and back views), or use a picture you already have. Characters are kept in a library and reused; the sheet is the reference for every scene, so the character looks the same throughout.
-2. **Script → scenes** — paste the narration. It is split into scenes with Gemini (the local Ollama model when Gemini fails, plain sentences as a last resort). Every scene can be edited: what the picture shows, the opening title, the DAY / LV counter and progress bar, a pop word (*LEVEL UP!*) and a cut or whip transition.
-3. **Render**
-   - **Stock footage** (Pixabay, on by default): Gemini picks about 60 % of the scenes (not the first or the last) and three searches for each, from specific to broad; a clip is kept only when its tags match the subject. These scenes play the real footage instead of a picture.
-   - The narration is read in AI Studio with the chosen voice and speaking style. The Voice field suggests AI Studio's voices with their descriptions, lively narrators first.
-   - Music: none, a track made in Flow Music, or your own file. It is ducked under the voice and keeps playing to the end.
-   - Each remaining scene is drawn in Flow with the character sheet attached — only the scenes that show a picture, since the stock footage is chosen first. The sheet is uploaded once per Flow project and picked again for later scenes. Flow's corner mark is removed.
-   - **Scene motion** (on by default): Flow draws every picture twice more, "a split second later", and the video plays the three drawings in a loop (5 a second), so characters and things move like hand-drawn animation. The drawings are lined up and relit to match the picture.
-   - **Motion**: *Dynamic* cuts each scene into wide / medium / close shots framed on the face, with zoom punches and a shake on key words (numbers, names), whip pans, light leaks, dust and grain; *Simple* is one slow zoom per scene.
-   - **Length**: *Over 1 minute* always gives at least 1:02 (the last scene holds on, with the music, when the narration is shorter); *Short* follows the narration.
-   - Scenes are timed on the narration with Whisper, then rendered with captions (1–2 big words at a time in Dynamic, key words in gold), the counter and the transitions, at -14 LUFS.
-
-**Queue.** Render adds the story to a queue: one story at a time uses Chrome (voice, music, pictures) while the previous one renders on the computer, and each finished story has its own *Open in Editor*, *Post* and *Show file* buttons (*Post all finished* posts them together). A failed or stopped story can be retried and continues where it stopped. While the queue works, the rest of the app stays usable; only TikTok posting and drawing a character wait their turn for Chrome.
-
-The video is saved as `<download folder>\Story video\<title>\<title>.mp4`, next to its pictures, motion drawings, stock clips, voice, music and `project.json`. Rendering the same title again reuses everything that did not change (a scene is only drawn again when its picture description changes). If Flow reports *unusual activity* while drawing the scene pictures, the story stops with a message — the finished pictures are kept; for motion and face drawings it waits a minute and tries again (up to 3 times), and a scene whose drawings fail just stays still.
-
-Needs Gemini API keys for scene planning and a Pixabay API key for stock footage (both in the **Settings** tab), and the Chrome Portable folder from the Settings tab. Automating Google's apps may be against their terms; you are responsible for the account you use. Turn on TikTok's *AI-generated content* label when posting these videos.
-
-## Research (niches → channels → TikTok check)
-
-![Hot niches scored for the US market](docs/images/research-niches.jpg)
-
-Finds promising YouTube Shorts channels in a hot niche that are **not on TikTok yet**. Owner edition. Needs a free YouTube Data API v3 key (Google Cloud Console → enable *YouTube Data API v3* → Credentials → Create API key): paste it in the box at the top of the **Research** tab — it is checked with one API call and kept in the app settings. Click the *API today* chip to change it later. (A `YOUTUBE_API_KEY=` line in a git-ignored `.env` file next to the app also works.)
-
-1. Pick a market (US / UK / DE / JP / KR) and press **Research niches**: 10 niches from a built-in list of 40 are scored by the view velocity of their most-viewed Shorts of the last 14 days, the share of young channels and the number of 100K+ Shorts (scores are kept 24 h, so pressing again scores the next 10). Or type your own niche.
-2. **Find channels**: Shorts channels found by the niche keywords, its most used hashtags and channel-name searches, kept when created in the last 36 months, 2K–1M subscribers, ≥ 60 % Shorts, active in the last 45 days, mostly in the market's language and about the niche; ranked by views/day, recent views and upload pace.
-3. Up to 25 candidates are checked on TikTok in the Chrome Portable **Research** profile, by typing into TikTok's own search box: TikTok links and `@handles` written on the YouTube channel, handle variants, a user search by name (avatar compared by perceptual hash), a video search by Short titles, and every account found is opened (bio link back to YouTube, avatar, its latest videos compared frame by frame with the Shorts).
-4. The run stops once 5 channels are free; each channel shows a verdict — **On TikTok**, **Likely on TikTok**, **Check suspects**, **Only re-uploads** (others repost it, the owner is not there), **Not on TikTok** — with every account found, its evidence and links to verify by hand.
-
-![Channel results with the TikTok accounts found and their evidence](docs/images/research-channels.jpg)
-
-**Long-video channels** (the switch next to the markets) looks for channels to cut with Smart cut instead: the niche's keywords are searched among 4–20 min and 20+ min videos of the last 90 days (no hashtag searches), and channels are kept with 2K–1M subscribers, ≥ 60 % long videos (any age), a long video in the last 60 days, in the market's language and about the niche. Each channel shows its ID and its 5 latest long videos (length, views, date) with a **Smart cut** button that opens the video in Smart cut. The TikTok check is the same, except that lengths are not compared and no frames are downloaded (a whole long video is too big): an account that re-uploads clips under new titles can go unnoticed. These runs are kept apart from the Shorts runs of the same market.
-
-If TikTok refuses searches (it asks to log in), channels with no account found are marked **Not verified** instead of *Not on TikTok* and are not suggested: log in to TikTok in the **Research** profile and run again. **Check on TikTok** runs step 3 for a single YouTube channel link. If TikTok shows a captcha, solve it in the Chrome window; the run waits.
-
-## Accounts
-
-Owner edition. The **Accounts** tab is a small spreadsheet of your accounts, one sheet per country (JP, US, KR by default; **+ Sheet** adds one) with the columns hotmail, passmail, mailtiktok, passtiktok, KEY and Nguồn. Rows and columns can be added and deleted, cells are edited in place, and a block copied from Google Sheets can be pasted into many cells at once. Password columns are masked unless *Show passwords* is ticked. The data is kept unencrypted in `accounts.json` (previous copy: `accounts.json.bak`); Sync uploads it encrypted.
-
-![Accounts: one sheet per country, passwords masked (sample data)](docs/images/accounts.jpg)
-
-## Sync between PCs
-
-Owner edition. The **Sync** button keeps two PCs on the same data: saved channels, downloaded videos, accounts, TikTok posts, the research cache and edit presets. They are packed into one file, encrypted with AES-GCM using a key derived from your passphrase (scrypt), and stored in a **private GitHub repo** — GitHub only sees encrypted bytes, and every upload is a commit, so older copies stay in the repo history. Logins, cookies and settings stay on each PC.
-
-1. Create a private repo (e.g. `myname/grabber-data`) and a fine-grained GitHub token with access to that repo only (*Contents: read and write*).
-2. In **Sync**, enter the repo, the token and a passphrase (at least 8 characters, the same on both PCs).
-3. **Upload** on one PC, **Fetch** on the other. Upload warns when the other PC uploaded after this one last synced; Fetch warns when this PC has changes that were not uploaded, and keeps the replaced files as `*.before-sync`.
-
-![Sync dialog: private repo, token and passphrase, Upload and Fetch](docs/images/sync.jpg)
-
-## Editions and license activation
-
-`edition.py` picks the build: **owner** (branch `main`: every feature, never locked, plus Research, Smart cut, Story video, Accounts, Sync and a **Keys** tab that makes license keys) or **commercial** (branch `commercial`: none of those, locked until activated). New features land on `main`; merge `main` into `commercial` to ship the ones meant for customers.
-
-The commercial app is locked until it is activated with a key made for that computer:
-
-1. The buyer opens Grabber and sends you the **Machine ID** shown on the activation screen (with the payment).
-2. You make the key in the **Keys** tab of the owner app (or `tools\keygen.bat` / `python tools/keygen.py issue <MACHINE-ID> --note "name"`): the key is printed, copied to the clipboard and listed in `%USERPROFILE%\.grabber-keygen\issued.csv`.
-3. The buyer pastes the key → activated. The key only works on that machine (Ed25519-signed Machine ID + issue date), so sharing it does nothing. Lifetime by default; `--days N` makes a key that expires, `--minutes N` a short test or trial key.
-
-**Release build for other people** — `build_release.py` (see *Build a `.exe`*) packs the owner edition without the Keys tab and the key generator: every other feature, never locked, no key needed, and no readable source (every module of the app is compiled to machine code). Anyone with the zip can use it and pass it on.
-
-The signing key is `%USERPROFILE%\.grabber-keygen\private.key` — **outside the repo, back it up and never share it**. `python tools/keygen.py init` creates it once and prints the public key embedded in `license.py`. `tools/` is not bundled into the exe. A reinstall of Windows changes the Machine ID: issue a new key.
-
-## Logs
-
-The **Logs** tab records fetches, downloads, exports, Smart cut runs, Story videos, Research and every TikTok posting step (with error details) in `logs.jsonl`, filterable by source or errors only.
-
-## Install (new machine)
-
-1. Clone this repository.
-2. Double-click **`setup.bat`**. It will:
-   - install Python 3.12 via winget if Python 3.10–3.13 is missing
-   - create `.venv` and install `requirements.txt` (includes faster-whisper and OpenCV for Smart cut)
-   - install Chromium for Facebook / Douyin / Instagram
-   - download a portable ffmpeg (LGPL) into `bin\`
-   - install the Microsoft Edge WebView2 runtime if needed
-   - create a **Grabber** shortcut on the Desktop
-3. Open **Grabber** from the Desktop (or run `run.bat`).
-
-Re-run `setup.bat` anytime to repair or update. Optional, for Smart cut: [Ollama](https://ollama.com) with `ollama pull qwen2.5vl:3b`, and the NVIDIA CUDA packages above for a GPU. Story video and TikTok posting need [Google Chrome Portable](https://portableapps.com/apps/internet/google_chrome_portable).
-
-## User data
-
-Stored under `%USERPROFILE%\.yt-shorts-downloader\` (not in this repo):
-
-`settings.json`, `saved.json`, `downloaded.json`, `accounts.json`, `edit_presets.json`, `tiktok_posts.json`, `research_cache.json`, `logs.jsonl`, Facebook / Douyin / Instagram login sessions, the in-app yt-dlp engine update, Smart cut models (`models\`) and analysis cache (`smartcut_cache\`), and Story screenshots taken when a Google step fails (`story_shots\`).
-
-Story videos and their character library are saved in the download folder: `<download folder>\Story video\` (`Characters\` holds each character's sheet; each story folder has `images\original`, `images\clean`, `images\motion` and `stock\`).
-
-## Build a `.exe` (optional)
+### Build file `.exe`
 
 ```bat
 .venv\Scripts\python -m pip install pyinstaller
 .venv\Scripts\python build.py
 ```
 
-Output is `dist\Grabber\` (includes ffmpeg if `bin\` is present, and faster-whisper / CTranslate2 when installed). The Desktop shortcut then points at the exe.
+Kết quả nằm ở `dist\Grabber\`. Thêm `--no-shortcut` nếu không muốn tạo shortcut.
 
-```bat
-.venv\Scripts\python build.py --no-shortcut
-```
-
-**Release to give to other people** (no Keys tab, never locked, no readable source):
+**Bản gửi cho người khác** (không có tab Keys, không khoá, mã nguồn được biên dịch):
 
 ```bat
 .venv\Scripts\python -m pip install nuitka pyinstaller
 .venv\Scripts\python build_release.py
 ```
 
-Every module of the app is compiled to a `.pyd` with [Nuitka](https://nuitka.net) (needs Visual Studio Build Tools with C++), then bundled with PyInstaller. Output is `dist\release\Grabber\` and `dist\release\Grabber.zip`; the build stops if any `.py` / `.pyc` of the app is left inside. Compiled code is much harder to read back than PyInstaller's bytecode, but no packaging is impossible to reverse.
+Kết quả nằm ở `dist\release\Grabber\` và `dist\release\Grabber.zip`. Cần Visual Studio Build Tools (C++) cho Nuitka.
 
-## Layout
+### Cấu trúc mã nguồn
 
-| Path | Role |
+| File | Vai trò |
 |---|---|
-| `app.py` | Backend and pywebview window |
-| `editor.py` | ffmpeg pipeline (crop, color, text/logo, music, presets, merge) |
-| `smartcut.py` | Smart cut: transcription, scene/motion scan, series and moment picking, face / action reframe, captions, render |
-| `story.py` | Story video: scene planning, corner-mark removal, scene timing, captions, counter, Dynamic camera, scene motion, render |
-| `stock.py` | Stock footage for Story video: Gemini picks scenes and searches, Pixabay search and download |
-| `labs.py` | Drives Google Flow, AI Studio and Flow Music in a Chrome Portable profile (CDP) |
-| `hashtags.py` | Gemini hashtag suggestions for TikTok captions |
-| `sync.py` | Encrypted data sync through a private GitHub repo |
-| `web/` | UI (`app.js` = sources, Downloaded, TikTok; `accounts.js`; `editor.js` = Edit + queue; `batch.js` = Batch/Merge; `smartcut.js`; `story.js`; `research.js`; `sync.js`; `keys.js`) |
-| `facebook.py` / `douyin.py` / `instagram.py` | Listing videos with Playwright |
-| `tiktok.py` | Posting through Chrome Portable profiles (CDP) |
-| `research.py` | Niche scoring, Shorts channel search and TikTok existence check |
-| `license.py` / `ed25519.py` | Machine ID and license key check (pure-Python Ed25519) |
-| `edition.py` | owner / commercial build switch |
-| `keygen.py`, `tools/keygen.py` | Seller-only license key generator (Keys tab + command line) |
-| `engine.py` | Update yt-dlp from PyPI from inside the app |
-| `build.py` | Package the `.exe` with PyInstaller |
-| `build_release.py` | Release for other people: modules compiled with Nuitka, no Keys tab, zipped |
-| `tools/make_icon.py` | Regenerate the icon (needs Pillow) |
-| `docs/images/` | Screenshots used in this README |
+| `app.py` | Backend và cửa sổ pywebview |
+| `editor.py` | Pipeline ffmpeg (crop, màu, chữ/ảnh, nhạc, preset, merge) |
+| `smartcut.py` | Smart cut: nhận giọng, quét cảnh/chuyển động, chọn đoạn, reframe, phụ đề, AI voiceover, render |
+| `story.py` | Story: chia cảnh, xoá dấu góc, canh thời gian, phụ đề, bộ đếm, camera Dynamic, render |
+| `stickman.py` | Video Stickman vẽ bằng code |
+| `stock.py` | Stock footage cho Story (Pixabay) |
+| `labs.py` | Điều khiển Google Flow, AI Studio, Flow Music qua Chrome Portable (CDP) |
+| `hashtags.py` | Gợi ý hashtag bằng Gemini |
+| `tiktok.py` | Đăng TikTok qua Chrome Portable (CDP) |
+| `research.py` | Chấm điểm ngách, tìm kênh, kiểm tra TikTok |
+| `facebook.py` / `douyin.py` / `instagram.py` | Lấy danh sách video bằng Playwright |
+| `sync.py` | Đồng bộ dữ liệu mã hoá qua GitHub |
+| `license.py` / `ed25519.py` / `edition.py` / `keygen.py` | License và phiên bản |
+| `engine.py` | Cập nhật yt-dlp ngay trong app |
+| `build.py` / `build_release.py` | Đóng gói `.exe` |
+| `web/` | Giao diện |
+| `docs/images/` | Ảnh minh hoạ trong README |
 
-## Disclaimer
+---
 
-Use this tool only with content you own or have permission to download. Respect YouTube, Facebook, Douyin, Instagram and TikTok terms of service and applicable copyright law. This project is provided as-is for personal use.
+## Miễn trừ trách nhiệm
+
+Chỉ dùng công cụ này với nội dung bạn sở hữu hoặc được phép tải. Tôn trọng điều khoản dịch vụ của YouTube, Facebook, Douyin, Instagram, TikTok, Google và luật bản quyền. Việc tự động hoá tài khoản có thể vi phạm điều khoản của các nền tảng; bạn tự chịu trách nhiệm với tài khoản mình dùng. Phần mềm được cung cấp nguyên trạng, cho mục đích cá nhân.
