@@ -9,7 +9,7 @@ function scOpts() {
     whisper: $("#scWhisper").value, language: $("#scLang").value, useLlm: $("#scLlm").checked,
     llmModel: $("#scLlmModel").value.trim(),
     voiceover: $("#scVo").checked, voAmount: $("#scVoAmount").value, voLang: $("#scVoLang").value, voice: $("#scVoice").value.trim() || "Knox",
-    voStyle: $("#scVoStyle").value.trim(),
+    voStyle: $("#scVoStyle").value.trim(), thumbnail: $("#scThumb").checked,
   };
 }
 
@@ -56,6 +56,8 @@ function renderSc() {
   $("#scSubPos").classList.toggle("off", noSpeech || !$("#scSubs").checked);
   $("#scLlmModel").disabled = noSpeech || !$("#scLlm").checked;
   $("#scDone").hidden = sc.running || !sc.clips.length;
+  $("#scThumbImg").hidden = !sc.thumb;
+  if (sc.thumb) $("#scThumbImg").src = sc.thumb.url;
 }
 
 async function scLoadState() {
@@ -81,6 +83,7 @@ async function scLoadState() {
     $("#scVoice").value = o.voice || "Knox";
     $("#scVoStyle").value = o.voStyle || "";
     $("#scVoBox").hidden = !o.voiceover;
+    $("#scThumb").checked = !!o.thumbnail;
     sc.ready = true;
   }
   const model = $("#scLlmModel").value.trim();
@@ -107,6 +110,7 @@ window.scSetSource = async (path) => {
   sc.source = it;
   sc.plan = [];
   sc.clips = [];
+  sc.thumb = null;
   $("#scLog").textContent = "";
   $("#scStatus").textContent = "Ready";
   $("#scFill").style.width = "0%";
@@ -127,6 +131,7 @@ async function scUseUrl() {
   sc.source = { url, path: url };
   sc.plan = [];
   sc.clips = [];
+  sc.thumb = null;
   $("#scLog").textContent = "";
   $("#scStatus").textContent = "Ready — the video is downloaded when you press Make clips";
   $("#scFill").style.width = "0%";
@@ -160,6 +165,7 @@ $("#scStart").addEventListener("click", async () => {
   sc.running = true;
   sc.plan = [];
   sc.clips = [];
+  sc.thumb = null;
   $("#scLog").textContent = "";
   $("#scStatus").textContent = "Starting…";
   $("#scFill").style.width = "0%";
@@ -179,6 +185,7 @@ function scDoneClips() {
 }
 $("#scEdit").addEventListener("click", () => window.openQueue(scDoneClips().map((c) => ({ file: c.path, title: c.title }))));
 $("#scPost").addEventListener("click", () => window.openPostManyDialog(scDoneClips().map((c) => ({ file: c.path, caption: c.title }))));
+$("#scThumbImg").addEventListener("click", () => { if (sc.thumb) api.reveal_file(sc.thumb.path); });
 $("#scFolder").addEventListener("click", () => { const c = sc.clips[0]; if (c) api.reveal_file(c.path); });
 $("#scList").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-a]");
@@ -207,6 +214,10 @@ Object.assign(handlers, {
   },
   scPlan: (e) => {
     sc.plan = e.moments;
+    renderSc();
+  },
+  scThumb: (e) => {
+    sc.thumb = e;
     renderSc();
   },
   scClip: (e) => {

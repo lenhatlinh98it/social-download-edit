@@ -554,6 +554,8 @@ input[type="color"] { width: 34px; height: 30px; padding: 2px; border-radius: 8p
 .ed-actions { display: flex; gap: 8px; }
 .ed-done { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 12px; background: rgba(52,211,153,.08); border: 1px solid rgba(52,211,153,.25); }
 .ed-done[hidden] { display: none; }
+.sc-thumb { max-width: 100%; max-height: 260px; object-fit: contain; border-radius: 8px; cursor: pointer; align-self: center; }
+.sc-thumb[hidden] { display: none; }
 .ed-done-name { font-size: 11.5px; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-actions .btn { flex: 1; }
 .ed-side .btn.sm { width: 100%; }

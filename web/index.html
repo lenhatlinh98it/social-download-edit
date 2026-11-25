@@ -699,6 +699,11 @@
               </div>
             </div>
             <div class="ed-group">
+              <div class="ed-title">Thumbnail</div>
+              <label class="ed-check" title="After the clips: Gemini picks the frame that shows the video best and writes a short hook, Flow draws one thumbnail from that frame with the hook in big letters. Saved next to the clips."><input type="checkbox" id="scThumb"> Make a thumbnail in Google Flow</label>
+              <div class="muted">Uses your Gemini key and the Chrome profile chosen in the Story tab (Flow).</div>
+            </div>
+            <div class="ed-group">
               <div class="ed-title">AI (runs on this computer)</div>
               <label class="ed-field">Speech model
                 <select id="scWhisper"><option value="small">small — fast</option><option value="medium">medium</option>
@@ -726,6 +731,7 @@
                   <button class="btn ghost sm" id="scPost">Post all to TikTok</button>
                   <button class="btn ghost sm" id="scFolder">Show folder</button>
                 </div>
+                <img class="sc-thumb" id="scThumbImg" alt="Thumbnail" title="Thumbnail - click to show the file" hidden>
               </div>
             </div>
           </aside>

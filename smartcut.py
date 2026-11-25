@@ -44,7 +44,8 @@ class Cancelled(Exception):
 def defaults():
     return {"style": "series", "target": 90, "count": 2, "partLabel": True, "reframe": "face", "subtitles": True, "subPos": "bottom", "whisper": "small",
             "language": "", "useLlm": True, "llmModel": DEFAULT_LLM,
-            "frame": "9:16", "voiceover": False, "voAmount": "light", "voLang": "", "voice": "Knox", "voStyle": VO_STYLE}
+            "frame": "9:16", "voiceover": False, "voAmount": "light", "voLang": "", "voice": "Knox", "voStyle": VO_STYLE,
+            "thumbnail": False}
 
 
 # ---------- environment ----------
@@ -1039,7 +1040,7 @@ def clip_text(segments, parts, limit=6000):
     return " ".join(out)[:limit]
 
 
-def clip_frames(ffmpeg, src, parts, folder, count=4):
+def clip_frames(ffmpeg, src, parts, folder, count=4, width=640):
     """`count` small JPEG frames spread over the clip (the parts played one after another)."""
     total = sum(b - a for a, b in parts)
     out = []
@@ -1053,7 +1054,7 @@ def clip_frames(ffmpeg, src, parts, folder, count=4):
             t -= b - a
         dst = os.path.join(folder, f"frame{k + 1}.jpg")
         r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-ss", f"{at:.2f}", "-i", src, "-frames:v", "1",
-                         "-vf", "scale=640:-2", "-q:v", "4", dst])
+                         "-vf", f"scale={width}:-2", "-q:v", "4", dst])
         if r.returncode == 0 and os.path.isfile(dst):
             out.append(dst)
     return out
@@ -1102,6 +1103,42 @@ def write_voiceover(gemini_keys, title, transcript, frames, seconds, language, l
         except Exception as ex:  # noqa: BLE001 - busy, timeout: next model / key
             log(f"Voiceover: Gemini {model} (key {i + 1}) failed: {type(ex).__name__} {str(ex)[:100]}")
     return ""
+
+
+THUMB_RATIOS = {"9:16": "9:16", "4:5": "3:4", "4:3": "4:3"}  # the clips' frame -> Flow's closest picture shape
+THUMB_PROMPT = """You design the thumbnail of the video "{title}" (shared with the creator's permission). The frames
+are numbered from 1. Pick the frame that best shows what the video is about (sharp, the subject large and clear, no
+blur), then write the prompt for an image AI that gets that frame as its reference picture.
+The thumbnail is a {ratio} picture: keep the real subject, place and colours of the reference; make it bold and
+eye-catching (close framing on the subject, strong light, vivid but natural colours, one clear focal point) and put a
+short hook in big, bold, easy-to-read letters with a dark outline, at the top, away from the edges. The hook is at most
+{words} words in {language}, about the most surprising or useful thing in the video: no lies, no emojis, no hashtags.
+Write the hook in the prompt exactly as it must appear, inside double quotes.
+Answer with JSON only: {{"frame": 1, "text": "THE HOOK", "prompt": "..."}}
+
+What is said in the video:
+{transcript}"""
+
+
+def thumbnail_plan(gemini_keys, title, transcript, frames, language, ratio, log):
+    """(index of the reference frame, hook text, Flow prompt) for one thumbnail of the video, or None when no Gemini
+    key answers."""
+    words = 4 if language in ("ja", "zh", "ko") else 6
+    prompt = THUMB_PROMPT.format(title=title, ratio=ratio, words=words, language=VO_LANGS.get(language, "the language of the video"),
+                                 transcript=transcript or "(nothing is said - go by what is shown)")
+    parts = [{"type": "text", "text": prompt}]
+    for k, f in enumerate(frames):
+        with open(f, "rb") as fh:
+            parts += [{"type": "text", "text": f"Frame {k + 1}"},
+                      {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
+    got = _gemini_json(gemini_keys, parts, log, "Thumbnail")
+    if not got or not str(got.get("prompt") or "").strip():
+        return None
+    try:
+        idx = min(max(int(got.get("frame") or 1), 1), len(frames)) - 1
+    except (TypeError, ValueError):
+        idx = 0
+    return idx, str(got.get("text") or "").strip(), str(got["prompt"]).strip()
 
 
 def voice_lines(segments):

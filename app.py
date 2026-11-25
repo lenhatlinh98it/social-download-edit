@@ -2051,6 +2051,10 @@ class Api:
                         "length": round(sum(b - a for a, b in m["parts"]), 1), "shots": len(m["parts"])}
                 clips.append(clip)
                 self._emit("scClip", **clip)
+            if clips and opts.get("thumbnail"):
+                thumb = self._smartcut_thumbnail(path, moments, data, video_title, folder, opts, progress, log, cancel)
+                if thumb:
+                    self._emit("scThumb", path=thumb, url=self._media.url_for(thumb))
         except (editor.Cancelled, smartcut.Cancelled) + ((labs.Cancelled,) if labs else ()):
             self._emit("scDone", clips=clips, cancelled=True)
             return
@@ -2062,6 +2066,67 @@ class Api:
         self._log("success", "smartcut", f"{name}: {len(clips)} clip(s) made", os.path.dirname(clips[0]["path"]) if clips else "")
         self._emit("scDone", clips=clips, cancelled=False, folder=os.path.dirname(clips[0]["path"]) if clips else "")
         self._notify("Smart cut finished", f"{len(clips)} clips from {name}")
+
+    def _smartcut_thumbnail(self, path, moments, data, title, folder, opts, progress, log, cancel):
+        """One thumbnail for the whole video: Gemini looks at frames of the chosen moments and what is said, picks the
+        frame that shows the subject best and writes the prompt with a short hook; Flow draws it with that frame as its
+        reference, in the Chrome profile chosen in the Story tab. Returns the picture's path, or "" when it could not be
+        made (the clips are kept either way)."""
+        if not (labs and story):
+            log("Thumbnail: not available in this edition")
+            return ""
+        keys = gemini_keys()
+        if not hashtags.key_list(keys):
+            log("Thumbnail: skipped - it needs a Gemini key (Settings tab)")
+            return ""
+        ffmpeg = self._tools()[0]
+        parts = [p for m in sorted(moments, key=lambda m: m["start"]) for p in m["parts"]]
+        lang = opts.get("voLang") or data["language"] or "en"
+        ratio = smartcut.THUMB_RATIOS.get(opts.get("frame"), "9:16")
+        tmp = tempfile.mkdtemp(prefix="grabber-thumb-")
+        try:
+            root, profile = self._story_profile({**self.STORY_DEFAULTS, **(load_settings().get("story") or {})})
+            progress("Thumbnail: Gemini looks at the video…", None)
+            frames = smartcut.clip_frames(ffmpeg, path, parts, tmp, count=8, width=1280)
+            if not frames:
+                log("Thumbnail: could not take frames from the video")
+                return ""
+            plan = smartcut.thumbnail_plan(keys, title, smartcut.clip_text(data["segments"], parts), frames, lang, ratio, log)
+            if not plan:
+                log("Thumbnail: no Gemini key answered")
+                return ""
+            idx, text, prompt = plan
+            log(f'Thumbnail: frame {idx + 1}/{len(frames)} as the reference, hook "{text}"')
+            raw = os.path.join(tmp, "thumbnail.jpg")
+            if not self._chrome_lock.acquire(blocking=False):  # one Chrome task at a time (the story queue uses it too)
+                progress("Thumbnail: waiting for the story queue to finish with Chrome…", None)
+                self._chrome_lock.acquire()
+            try:
+                with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                    progress("Thumbnail: Flow draws it…", None)
+                    _, failed = s.flow_pictures([(prompt, raw)], refs=[frames[idx]], ratio=ratio)
+            finally:
+                self._chrome_lock.release()
+            if failed or not os.path.isfile(raw):
+                log("Thumbnail: Flow could not draw it")
+                return ""
+            dst = editor.unique_output(folder, f"{safe_name(title, fallback='video', limit=100)} thumbnail", ".jpg")
+            story.clean_thumbnail(raw, dst)  # Flow's corner mark
+            if opts.get("frame") == "4:5":  # Flow draws 3:4: cut it to the clips' 4:5
+                cut = os.path.join(tmp, "cut.jpg")
+                r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", dst, "-vf", "crop=iw:trunc(iw*5/8)*2",
+                                 "-q:v", "2", cut])
+                if r.returncode == 0 and os.path.isfile(cut):
+                    shutil.move(cut, dst)
+            log(f"Thumbnail saved: {os.path.basename(dst)}")
+            return dst
+        except (editor.Cancelled, labs.Cancelled):
+            raise
+        except Exception as ex:  # noqa: BLE001 - Chrome busy, Flow error, no profile: the clips are done anyway
+            log(f"Thumbnail: not made - {str(ex).splitlines()[0][:200] if str(ex) else type(ex).__name__}")
+            return ""
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def _smartcut_voiceover(self, path, moments, data, title, folder, opts, progress, log, cancel):
         """{clip index: (voice WAV, its caption segments, language)}: Gemini looks at each clip (a few frames and what

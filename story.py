@@ -107,6 +107,32 @@ def remove_corner_mark(img):
     return cv2.inpaint(img, mask, 9, cv2.INPAINT_TELEA), True
 
 
+# other picture shapes (the Smart cut thumbnail): the sparkle's centre in px from the right and the bottom edge, and its
+# width, by width / height - measured on Flow's 2K downloads (3:4 1792x2400, 4:3 2400x1792)
+STAR_PX = {0.75: (118, 118, 48), 1.34: (299, 299, 117)}
+
+
+def clean_thumbnail(src, dst):
+    """clean_file for any picture shape (the Smart cut thumbnail is 9:16, 3:4 or 4:3): the sparkle is removed at its
+    measured spot for the shape, or where it is found for other shapes."""
+    img = read_image(src)
+    h, w = img.shape[:2]
+    shape = min(STAR_PX, key=lambda r: abs(r - w / h))
+    if abs(w / h - 9 / 16) < 0.02:
+        out, found = remove_corner_mark(img)
+    elif abs(shape - w / h) < 0.03:
+        k = w / (1792 if shape < 1 else 2400)  # a 1K download: the same spot, smaller
+        rx, ry, sw = (v * k for v in STAR_PX[shape])
+        mask = _star_mask(w, h, ((w - rx) / w, (h - ry) / h, sw / w))
+        out, found = cv2.inpaint(img, mask, 9, cv2.INPAINT_TELEA), True
+    else:
+        mask = _found_mark(img)
+        out, found = (img, False) if mask is None else (cv2.inpaint(img, mask, 9, cv2.INPAINT_TELEA), True)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    write_image(dst, out)
+    return found
+
+
 def clean_file(src, dst):
     out, found = remove_corner_mark(read_image(src))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
