@@ -229,8 +229,10 @@ class Session:
         for _ in range(4):
             if self._settings_button().is_visible():
                 return
-            chip = self.page.locator("button.agent-mode-chip")
-            if chip.count() and chip.first.is_visible() and chip.first.get_attribute("aria-pressed") == "true":
+            # the Agent toggle: an older chip, or the newer switch next to the send button ("Flow agent")
+            chip = self.page.locator("button.agent-mode-chip[aria-pressed=true], button.switch[aria-pressed=true]").filter(
+                has=self.page.locator("mat-icon")).or_(self.page.locator("button.agent-mode-chip[aria-pressed=true]"))
+            if chip.count() and chip.first.is_visible():
                 chip.first.click()
                 self.wait(1000)
                 continue
@@ -496,7 +498,9 @@ class Session:
         """Open the newest picture, then walk the strip of thumbnails (newest first): each picture page shows its
         prompt, which tells which job it belongs to. Returns the prompts that were saved."""
         want = {self._norm(p): (p, dst) for p, dst in jobs}
-        got = set()
+        got, seen = set(), set()
+        # the text every wanted prompt starts with; None (exact matches only) when there is a single prompt
+        common = os.path.commonprefix(list(want)) if len(want) > 1 else None
         try:
             spot = self.page.evaluate(self._NEWEST_TILE_JS)
             if not spot:
@@ -516,18 +520,29 @@ class Session:
                         break
                     self.page.wait_for_function("u => location.href !== u", arg=before, timeout=15000)
                     self.wait(1200)
+                page = self.page.url.split("?")[0]
+                if page in seen:  # one picture of Flow is saved once
+                    continue
                 body = self._norm(self.page.inner_text("body"))
                 key = next((k for k in want if k not in got and k in body), None)
-                if key is None:  # Flow may show the prompt a little changed: most of it in one piece is enough
+                if key is None and common is not None:
+                    # Flow may show the prompt a little changed: its own part mostly in one piece is enough. Only
+                    # its own part (after the style text every prompt starts with): matching on all of it saved
+                    # one scene's picture as another scene's
                     for k in want:
                         if k in got:
                             continue
-                        m = difflib.SequenceMatcher(None, k, body, autojunk=False).find_longest_match(0, len(k), 0, len(body))
-                        if m.size >= 0.6 * len(k):
+                        own = k[len(common):]
+                        if len(own) < 20:
+                            continue
+                        m = difflib.SequenceMatcher(None, own, body, autojunk=False).find_longest_match(
+                            0, len(own), 0, len(body))
+                        if m.size >= 0.6 * len(own):
                             key = k
                             break
                 if key is None:
                     continue
+                seen.add(page)
                 prompt, dst = want[key]
                 self._download_current(dst, hires)
                 got.add(key)
@@ -539,12 +554,70 @@ class Session:
             raise self.fail("Collecting the pictures in Flow", ex) from None
         return {want[k][0] for k in got}
 
+    AGENT_BATCH = 12  # pictures asked of Flow's agent in one message (tested with 4 and 12)
+    _AGENT_BUSY = re.compile(r"Đang tạo \d+|Generating \d+|Creating \d+", re.I)
+
+    def _agent_switch(self):
+        return self.page.get_by_role("button", name=re.compile(r"Tác nhân Flow|Flow agent", re.I)).first
+
+    def flow_agent_submit(self, part, refs, ratio):
+        """Ask Flow's agent (the switch next to the send button) for a batch of pictures in one message: the
+        references are attached first in the normal prompt bar, then the agent gets every prompt, numbered."""
+        n = len(part)
+        goal = (f"Make {n} pictures with Nano Banana, {ratio} frame, one picture per prompt below, in this order. "
+                + ("Use the attached reference picture for the characters in every picture: the same faces, clothes "
+                   "and art style. " if refs else "")
+                + "Use each prompt as it is written. Do not make videos. Do not ask me questions: make all "
+                f"{n} pictures now.\n\n" + "\n\n".join(f"Picture {i + 1}: {p}" for i, (p, _) in enumerate(part)))
+        try:
+            self.check()
+            self._back_to_project()
+            for r in refs:
+                self.flow_add_reference(r)
+            sw = self._agent_switch()
+            if sw.get_attribute("aria-pressed") != "true":
+                sw.click()
+                self.wait(2500)
+            box = self.page.get_by_role("textbox", name=re.compile(r"mục tiêu|Tiếp theo|goal|next", re.I))
+            box = box.first if box.count() else self.page.locator("div[role=textbox].ProseMirror").last
+            box.click()
+            self.page.keyboard.insert_text(goal)
+            self.wait(800)
+            self.page.keyboard.press("Enter")
+            self.wait(3000)
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Asking Flow's agent for the pictures", ex) from None
+
+    def flow_agent_wait(self, timeout=900):
+        """Wait until the agent has made its pictures ("Generating 12 images…" gone, no progress left)."""
+        end = time.time() + timeout
+        started = False
+        calm = 0
+        start_by = time.time() + 120
+        while time.time() < end:
+            self.check()
+            self.wait(5000)
+            body = self.page.inner_text("body")
+            if re.search(r"hoạt động bất thường|unusual activity", body, re.I):
+                raise LabsError("Google Flow refused the pictures: it reports “unusual activity” on this account. "
+                                "Wait before trying again.")
+            busy = bool(self._AGENT_BUSY.search(body)) or bool(self.page.evaluate(self._PROGRESS_JS))
+            started = started or busy
+            if not started and time.time() > start_by:
+                self.log("Flow agent did not start the pictures - the ones it did not make are drawn one by one")
+                return
+            calm = calm + 1 if started and not busy else 0
+            if calm >= 2:
+                return
+        self.log("Flow agent is still drawing after 15 minutes - taking what is finished")
+
     def flow_pictures(self, jobs, refs, project_url=None, ratio="9:16", hires=True, on_picture=lambda *_: None, batch=6,
-                      on_project=lambda _url: None):
+                      on_project=lambda _url: None, agent=False):
         """`jobs`: [(prompt, dst)]. Sends prompts in batches (the reference pictures are uploaded once, then kept
         attached or picked again from the project's uploads), waits, saves the pictures. Returns the project URL and the
         jobs that failed (the caller may try them once more). `on_project` gets the project URL as soon as it is open,
-        so a render that stops halfway continues in the same project."""
+        so a render that stops halfway continues in the same project. `agent`: each batch of AGENT_BATCH pictures is
+        asked of Flow's agent in one message instead of one prompt at a time."""
         url = self.flow_open(project_url)
         on_project(url)
         self.flow_settings(ratio)
@@ -565,14 +638,21 @@ class Session:
                 self._prompt_bar().wait_for(timeout=60000)
                 self.wait(1500)
         failed = []
+        if agent:
+            batch = self.AGENT_BATCH
         for k in range(0, len(jobs), batch):
             part = jobs[k:k + batch]
-            for i, (prompt, _) in enumerate(part):
-                self.check()
-                for r in refs:
-                    self.flow_add_reference(r)
-                self.flow_submit(prompt)
-                self.log(f"Flow: picture {k + i + 1}/{len(jobs)} started")
+            if agent:
+                self.flow_agent_submit(part, refs, ratio)
+                self.log(f"Flow agent: pictures {k + 1}-{k + len(part)} of {len(jobs)} asked for")
+                self.flow_agent_wait()
+            else:
+                for i, (prompt, _) in enumerate(part):
+                    self.check()
+                    for r in refs:
+                        self.flow_add_reference(r)
+                    self.flow_submit(prompt)
+                    self.log(f"Flow: picture {k + i + 1}/{len(jobs)} started")
             self.flow_wait_idle()
             saved = self.flow_collect(part, hires, on_picture)
             failed += [j for j in part if j[0] not in saved]

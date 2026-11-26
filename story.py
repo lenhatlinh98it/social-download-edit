@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import cv2
@@ -95,9 +96,52 @@ STAR_SPOT_2K = (0.9261, 0.9587, 0.0306)
 STAR_SPOT_1K = (0.8737, 0.9295, 0.0625)
 
 
+# 16:9 pictures: the sparkle is a fixed half-transparent white overlay. Its alpha map (measured on 10 pictures, 200x200
+# around its centre 2496, 1280 of the 2K 2752x1536 download) is undone, which keeps the drawing under it.
+STAR_16X9 = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets",
+                         "flow_star_16x9.png")
+STAR_16X9_SPOT = (2496 / 2752, 1280 / 1536)
+
+
+def _remove_marks_16x9(img):
+    h, w = img.shape[:2]
+    out, found = img, False
+    alpha = cv2.imread(STAR_16X9, cv2.IMREAD_GRAYSCALE)
+    if alpha is not None:
+        k = w / 2752
+        if abs(k - 1) > 0.01:
+            alpha = cv2.resize(alpha, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        a = alpha.astype(np.float32) / 255
+        S = a.shape[0] // 2
+        X, Y = round(STAR_16X9_SPOT[0] * w), round(STAR_16X9_SPOT[1] * h)
+        if S <= X <= w - S and S <= Y <= h - S:
+            reg = img[Y - S:Y + S, X - S:X + S].astype(np.float32)
+            ring = (a == 0) & (cv2.dilate((a > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0)
+            bg = reg[ring].mean(0)
+            if np.median(((reg[a > 0.2] - bg) / np.maximum(255 - bg, 1)).mean(1)) > 0.12:  # the sparkle is there
+                soft = cv2.GaussianBlur(a, (0, 0), 0.6)[..., None]
+                rec = np.clip((reg - soft * 255) / (1 - soft), 0, 255).astype(np.uint8)
+                rim = cv2.dilate(((a > 0.02) & (a < 0.2)).astype(np.uint8) * 255, np.ones((3, 3), np.uint8))
+                out = img.copy()
+                out[Y - S:Y + S, X - S:X + S] = cv2.inpaint(rec, rim, 2, cv2.INPAINT_TELEA)
+                found = True
+    # some pictures carry a grey "AI" pill in the very corner instead
+    k = w / 2752
+    x0, y0, x1, y1 = int(w - 88 * k), int(h - 72 * k), int(w - 26 * k), int(h - 28 * k)
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    box, near = gray[y0 + 8:y1 - 8, x0 + 8:x1 - 8], gray[max(y0 - 40, 0):y0 - 10, x0 - 60:x1]
+    if near.size and box.mean() - near.mean() > 40:
+        pill = np.zeros((h, w), np.uint8)
+        cv2.rectangle(pill, (x0, y0), (x1, y1), 255, -1)
+        out, found = cv2.inpaint(out, pill, 9, cv2.INPAINT_TELEA), True
+    return out, found
+
+
 def remove_corner_mark(img):
     """(picture without the corner sparkle, whether one was removed). The posts are labelled as AI-generated."""
     h, w = img.shape[:2]
+    if abs(w / h - 16 / 9) < 0.03:
+        return _remove_marks_16x9(img)
     if abs(w / h - 9 / 16) < 0.02:
         mask = _star_mask(w, h, STAR_SPOT_1K if w < 1100 else STAR_SPOT_2K)
     else:
@@ -118,7 +162,7 @@ def clean_thumbnail(src, dst):
     img = read_image(src)
     h, w = img.shape[:2]
     shape = min(STAR_PX, key=lambda r: abs(r - w / h))
-    if abs(w / h - 9 / 16) < 0.02:
+    if abs(w / h - 9 / 16) < 0.02 or abs(w / h - 16 / 9) < 0.03:
         out, found = remove_corner_mark(img)
     elif abs(shape - w / h) < 0.03:
         k = w / (1792 if shape < 1 else 2400)  # a 1K download: the same spot, smaller
@@ -447,7 +491,25 @@ def _align_edit(base, img):
 
 
 def _picture(src, lt):
-    return src.at(lt) if isinstance(src, (Clip, Frames)) else src
+    return src.at(lt) if isinstance(src, (Clip, Frames, Lazy)) else src
+
+
+class Lazy:
+    """A scene's picture, frames or footage, made when the render first shows it and freed once it is past: a long
+    video has hundreds of 2K pictures, too many to hold in memory at once."""
+
+    def __init__(self, make, clip=False, moves=False):
+        self.make, self.clip, self.moves, self.src = make, clip, moves, None
+
+    def at(self, lt):
+        if self.src is None:
+            self.src = self.make()
+        return _picture(self.src, lt)
+
+    def close(self):
+        if isinstance(self.src, Clip):
+            self.src.close()
+        self.src = None
 
 
 class Dynamic:
@@ -468,7 +530,7 @@ class Dynamic:
             seq = (["wide", "close", "medium"] if i % 2 == 0 else ["medium", "close", "wide"])[:n]
             if d < 1.2:
                 seq = ["close" if i % 2 else "medium"]
-            if isinstance(imgs[i], Clip):
+            if isinstance(imgs[i], Clip) or getattr(imgs[i], "clip", False):
                 seq = ["wide"]
             cut =[a + d * k / len(seq) for k in range(len(seq))] + [b]
             for k, size in enumerate(seq):
@@ -639,9 +701,10 @@ def write_ass(path, scenes, starts, total, groups, W, H, captions=True, keys=Non
                 text = " ".join((GOLD + _esc(w.strip().upper()) + WHITE) if k == wi else _esc(w.strip().upper())
                                 for k, (_, _, w) in enumerate(g))
                 ev.append(f"Dialogue: 1,{_t(ws)},{_t(we)},Cap,,0,0,0,,{POP if wi == 0 else ''}{text}")
-    k = W / 1080
-    # top: below the big title and the counter; bottom: above TikTok's caption and buttons
-    al, mv = {"top": (8, int(560 * k)), "bottom": (2, int(300 * k))}.get(place, (5, 0))
+    k = min(W, H) / 1080  # sizes follow the short side: a 16:9 frame is 1080 high, not 1920 wide
+    # top: below the big title and the counter; bottom: above TikTok's caption and buttons (16:9: near the edges)
+    al, mv = ({"top": (8, int(60 * k)), "bottom": (2, int(80 * k))} if W > H else
+              {"top": (8, int(560 * k)), "bottom": (2, int(300 * k))}).get(place, (5, 0))
     style = ("Style: {name},{font},{size},&H00{color},&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,{sp},0,1,"
              "{ol},{sh},{al},{ml},{ml},{mv},1")
     styles = [
@@ -698,28 +761,30 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
     workdir = tempfile.mkdtemp(prefix="grabber-story-")
     srcs = []
     try:
-        imgs = [_scene_still(project_dir, s) for s in scenes]
-        srcs = list(imgs)  # a scene's stock footage, when it has some, instead of its picture
         for i, s in enumerate(scenes):
             clip = os.path.join(project_dir, s["stock"]) if s.get("stock") else ""
             if clip and os.path.isfile(clip):
                 local = os.path.join(workdir, f"stock{i:03d}.mp4")  # OpenCV cannot open every unicode path
                 shutil.copyfile(clip, local)
-                srcs[i] = Clip(local, durs[i])
-        for i, s in enumerate(scenes):  # scene motion: Flow's "a split second later" drawings of the picture
+                srcs.append(Lazy(lambda p=local, d=durs[i]: Clip(p, d), clip=True))
+                continue
             paths = [os.path.join(project_dir, p) for p in s.get("motion") or []]
-            if paths and all(os.path.isfile(p) for p in paths) and not isinstance(srcs[i], Clip):
-                edits = [read_image(p) for p in paths]
-                if s.get("image") != s.get("original"):  # the picture had its corner mark removed: so do the edits
-                    edits = [remove_corner_mark(e)[0] for e in edits]
-                srcs[i] = Frames(imgs[i], edits, motion_level(s))
-        if any(isinstance(x, Frames) for x in srcs):
-            log(f"{sum(1 for x in srcs if isinstance(x, Frames))} scenes move")
-        if any(isinstance(x, Clip) for x in srcs):
-            log(f"{sum(1 for x in srcs if isinstance(x, Clip))} of {len(scenes)} scenes use stock footage")
+            if paths and all(os.path.isfile(p) for p in paths):  # scene motion: Flow's "a split second later" drawings
+                def frames(s=s, paths=paths):
+                    edits = [read_image(p) for p in paths]
+                    if s.get("image") != s.get("original"):  # the picture had its corner mark removed: so do the edits
+                        edits = [remove_corner_mark(e)[0] for e in edits]
+                    return Frames(_scene_still(project_dir, s), edits, motion_level(s))
+                srcs.append(Lazy(frames, moves=True))
+            else:
+                srcs.append(Lazy(lambda s=s: _scene_still(project_dir, s)))
+        if any(x.moves for x in srcs):
+            log(f"{sum(1 for x in srcs if x.moves)} scenes move")
+        if any(x.clip for x in srcs):
+            log(f"{sum(1 for x in srcs if x.clip)} of {len(scenes)} scenes use stock footage")
         dyn = None
         if dynamic:
-            spots = [face_spot(img, yunet) for img in imgs]
+            spots = [face_spot(_scene_still(project_dir, s), yunet) for s in scenes]  # one picture in memory at a time
             log(f"Dynamic camera: faces found on {sum(1 for s in spots if s != NO_FACE)} of {len(spots)} pictures")
             dyn = Dynamic(scenes, srcs, spots, starts, total, words, W, H)
             dyn.sound(os.path.join(workdir, "sfx.wav"), total)
@@ -745,24 +810,28 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
             vol = float(opts.get("musicVolume", 0.22))
             graph += [f"[{3 if dyn else 2}:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
                       f"afade=t=out:st={max(total - 1.2, 0):.3f}:d=1.2[mus]",
-                      "[key]apad[keyp]",  # the ducking ends with its shortest input: pad the voice so the music
+                      f"[key]apad=whole_dur={total:.3f}[keyp]",  # the ducking ends with its shortest input: pad the voice so the music
                       "[mus][keyp]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]"]  # plays on
             mix.append("[duck]")
         else:
             graph.append("[key]anullsink")
-        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0,apad,atrim=duration={total:.3f},"
+        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0,apad=whole_dur={total:.3f},atrim=duration={total:.3f},"
                      "loudnorm=I=-14:TP=-1.5:LRA=9[a]")
         cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]", *enc_args,
                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", os.path.abspath(dst)]
         proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=editor.CREATE_NO_WINDOW)
         frames = int(round(total * FPS))
+        drop = 0
         try:
             for f in range(frames):
                 if should_cancel():
                     raise Cancelled()
                 t = f / FPS
                 i = max(k for k, s in enumerate(starts) if s <= t + 1e-9)
+                while drop < i - 1:  # a scene two back is never shown again: free its pictures
+                    srcs[drop].close()
+                    drop += 1
                 lt, d = t - starts[i], durs[i]
                 if dyn:
                     out, _ = dyn.frame(t, f)
@@ -794,8 +863,7 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
         return {"path": dst, "duration": total, "scenes": len(scenes), "starts": starts}
     finally:
         for x in srcs:
-            if isinstance(x, Clip):
-                x.close()  # the clip files are open: Windows would keep them
+            x.close()  # the clip files are open: Windows would keep them
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -803,16 +871,16 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
 DEFAULT_STYLE = "2D hand-drawn cartoon, clean bold outlines, flat colors with soft shading"
 NO_CHARACTER = "__none__"  # the character choice for a video without a main character (space, nature, facts...)
 
-PLAN_PROMPT = """You are the storyboard artist of a vertical animated story video (TikTok / Shorts, 9:16).
+PLAN_PROMPT = """You are the storyboard artist of {format}.
 {cast}
-
+{part}
 Split the narration below into scenes and answer with JSON only:
 {{"scenes": [{{"text": "...", "visual": "...", "title": "", "hud": null, "pop": "", "transition": "cut",
   "motionLevel": "normal"}}]}}
 
 Rules:
 - "text": the narration of the scene, copied EXACTLY as written, every word, in order. Together the scenes must
-  contain the whole narration. Cut at sentence ends; 1-2 short sentences per scene (2-5 seconds when spoken).
+  contain the whole narration. Cut at sentence ends; {pace}.
 - "visual": one sentence describing the picture: {subject}, the camera shot
   (close-up, wide shot, low angle...) and the light. Keep places consistent across scenes. Never ask for text.
   Scene 1 is the hook people decide on in one second: the most eye-catching picture of the whole story - the
@@ -871,10 +939,44 @@ def _clean_scenes(raw, script):
     return scenes
 
 
-def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=lambda _m: None):
+PLAN_PART = 3000  # characters of narration planned in one request: a 20-minute script is planned part by part
+FORMATS = {"9:16": ("a vertical animated story video (TikTok / Shorts, 9:16)",
+                    "1-2 short sentences per scene (2-5 seconds when spoken)"),
+           "16:9": ("a horizontal animated story video (a long YouTube video, 16:9)",
+                    "1-3 sentences per scene (3-8 seconds when spoken)")}
+
+
+def _plan_parts(script):
+    parts, cur = [], ""
+    for t in _sentences(script):
+        if cur and len(cur) + 1 + len(t) > PLAN_PART:
+            parts.append(cur)
+            cur = t
+        else:
+            cur = f"{cur} {t}".strip()
+    return parts + ([cur] if cur else [])
+
+
+def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=lambda _m: None, ratio="9:16",
+                _part=""):
     """(scenes, engine). Gemini first - every model on each key, then the next key; the local Ollama model only
-    when every key failed; plain sentences as a last resort."""
+    when every key failed; plain sentences as a last resort. A long script is planned part by part."""
     import urllib.error
+    parts = [] if _part else _plan_parts(script)
+    if len(parts) > 1:
+        scenes, engines = [], []
+        for k, text in enumerate(parts):
+            log(f"Planning part {k + 1} of {len(parts)}…")
+            note = "" if k == 0 else (f"This is part {k + 1} of {len(parts)} of a longer story: the first scene is not "
+                                      "a hook and no scene has a title" + ("" if k < len(parts) - 1 else
+                                      ", except an optional call to action on the last scene") + ".\n")
+            got, engine = plan_scenes(text, character, gemini_keys, ollama_model, counter, log, ratio, note or "first")
+            if k:
+                for s in got[:-1] if k == len(parts) - 1 else got:
+                    s["title"] = ""
+            scenes += got
+            engines.append(engine)
+        return scenes, ", ".join(sorted(set(engines), key=engines.index))
 
     import hashtags
     import smartcut
@@ -886,8 +988,9 @@ def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=
         cast = ("There is no main character: each scene shows what its narration talks about (places, objects, "
                 "nature, space, events, diagrams of ideas). People appear only when the narration is about them.")
         subject = "what is shown and where, striking and easy to understand at a glance"
-    prompt = PLAN_PROMPT.format(cast=cast, subject=subject, counter=COUNTER_RULE if counter else "",
-                                script=script.strip())
+    fmt, pace = FORMATS.get(ratio) or FORMATS["9:16"]
+    prompt = PLAN_PROMPT.format(format=fmt, pace=pace, part="" if _part == "first" else _part, cast=cast,
+                                subject=subject, counter=COUNTER_RULE if counter else "", script=script.strip())
     keys = hashtags.key_list(gemini_keys)
     refused = set()
     for i, key, model, _ in hashtags.attempts(keys):

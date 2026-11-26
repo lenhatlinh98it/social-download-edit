@@ -18,6 +18,23 @@ import editor
 import story
 
 W, H, FPS = 1080, 1920, 30
+# "Painted by Flow": Flow paints every scene (16:9) with stick figure characters. The art style is the character's:
+# it is kept with the character sheet, and every scene of a video with that character is drawn the same way.
+PAINT_STYLE = ("2D hand-drawn cartoon storybook illustration, thick clean black outlines, richly detailed painted "
+               "backgrounds, muted desaturated colours, moody cinematic lighting, characters are simple stick figures "
+               "with big round heads and thin black stick limbs")
+PAINT_STYLES = {
+    "dark": ("Dark painted — survival, horror, drama", PAINT_STYLE),
+    "ink": ("Ink explainer — history, facts, documentaries",
+            "simple hand-drawn ink illustration on warm cream paper, like an animated history explainer: clean black "
+            "ink outlines, flat muted colours with a few soft accents, light paper texture, simple uncluttered "
+            "backgrounds that show only the key places and objects, characters are simple stick figures with big round "
+            "white heads, small black dot eyes and thin black stick limbs, light gentle humour"),
+}
+
+
+def paint_character(looks):
+    return f"a stick figure with a big round white head, small black dot eyes and thin black stick limbs; {looks}"
 GROUND = 1420  # feet of the characters: the captions sit below
 AA = cv2.LINE_AA
 
@@ -887,12 +904,12 @@ def render(ffmpeg, ffprobe, project_dir, words, dst, on_progress=lambda _v: None
         if music:
             cmd += ["-stream_loop", "-1", "-i", os.path.join(project_dir, music)]
             graph += [f"[3:a]aresample=48000,atrim=duration={total:.3f},volume={float(opts.get('musicVolume', .22)):.3f},"
-                      f"afade=t=out:st={max(total - 1.2, 0):.3f}:d=1.2[mus]", "[key]apad[keyp]",
+                      f"afade=t=out:st={max(total - 1.2, 0):.3f}:d=1.2[mus]", f"[key]apad=whole_dur={total:.3f}[keyp]",
                       "[mus][keyp]sidechaincompress=threshold=0.02:ratio=6:attack=20:release=300[duck]"]
             mixes.append("[duck]")
         else:
             graph.append("[key]anullsink")
-        graph.append(f"{''.join(mixes)}amix=inputs={len(mixes)}:normalize=0,apad,atrim=duration={total:.3f},"
+        graph.append(f"{''.join(mixes)}amix=inputs={len(mixes)}:normalize=0,apad=whole_dur={total:.3f},atrim=duration={total:.3f},"
                      "loudnorm=I=-14:TP=-1.5:LRA=9[a]")
         cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]", *enc_args,
                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", os.path.abspath(dst)]

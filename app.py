@@ -40,11 +40,12 @@ except ImportError:
     smartcut = None
 try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome profile)
     import labs
+    import scene3d
     import stickman
     import stock
     import story
 except ImportError:
-    labs = stickman = stock = story = None
+    labs = scene3d = stickman = stock = story = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -82,9 +83,11 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_merge_task": "editor", "_strip_task": "editor", "_export_many_task": "editor",
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story",
-                "_stick_plan_task": "stickman", "_stick_render_task": "stickman"}
+                "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
+                "_stick_paint_task": "stickman", "_s3d_plan_task": "2d3d", "_s3d_render_task": "2d3d"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
-CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task"}
+CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
+                "_stick_character_task", "_s3d_render_task"}
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
               **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
@@ -2364,6 +2367,10 @@ class Api:
     def _story_character_task(self, name, description, style, opts):
         self._edit_cancel.clear()
         progress, log = self._story_logger(name)
+        slug = self._draw_character(name, description, style, opts, progress, log)
+        self._emit("stCharacter", slug=slug, characters=self._story_characters())
+
+    def _draw_character(self, name, description, style, opts, progress, log):
         root, profile = self._story_profile(opts)
         tmp = os.path.join(self._story_root(), "Characters", safe_name(name, fallback="character", limit=60), "sheet.jpg")
         progress("Drawing the character in Flow…", None)
@@ -2375,7 +2382,7 @@ class Api:
             raise RuntimeError("Flow could not draw the character - try again or change the description.")
         slug = self._story_save_character(name, description, style, tmp)
         log("Character sheet saved")
-        self._emit("stCharacter", slug=slug, characters=self._story_characters())
+        return slug
 
     def story_plan(self, script, slug, counter=True):
         if not story:
@@ -2560,7 +2567,136 @@ class Api:
                       "keeps the momentum, never slow or sleepy.", "music": "none",
                       "musicPrompt": "Instrumental only, no vocals. Light, playful background music for an animated "
                       "story video, building toward an emotional ending. Clean mix.", "musicFile": "",
-                      "palette": "emerald", "captions": True, "length": "long"}
+                      "palette": "emerald", "captions": True, "length": "long", "pictures": "code", "character": "",
+                      "motion": "simple", "captionPos": "bottom", "thumbnail": True, "paintStyle": "dark",
+                      "flowAgent": True}
+
+    # ---------- 2D-3D: 2D cartoon people in 3D places, the camera always moving (scene3d, three.js) ----------
+    S3D_DEFAULTS = {"profile": "", "voice": "Mako", "voiceStyle": "Energetic, playful YouTube Shorts storyteller: "
+                    "fast-paced and punchy, a little cheeky, short pauses only, keeps the momentum, never slow or sleepy.",
+                    "music": "none", "musicPrompt": "Instrumental only, no vocals. Light, quirky background music for a "
+                    "funny animated story short, plucky and curious, building a little toward a twist. Clean mix.",
+                    "musicFile": "", "captions": True}
+
+    def _s3d_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "2D-3D")
+
+    def s3d_state(self):
+        if not scene3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.S3D_DEFAULTS, **(s.get("s3d") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root), "gemini": len(gemini_keys(s)), "views": scene3d.VIEWS,
+                "sets": scene3d.SETS}
+
+    def s3d_save(self, opts):
+        save_setting("s3d", {**self.S3D_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.S3D_DEFAULTS}})
+        return {"ok": True}
+
+    def _s3d_logger(self):
+        def progress(text, value=None):
+            self._emit("s3Progress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "2d3d", message)
+            self._emit("s3Log", message=message)
+        return progress, log
+
+    def s3d_plan(self, script, opts):
+        if not scene3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        self.s3d_save(opts)
+        if len((script or "").split()) < 5:
+            return {"ok": False, "error": "Paste the script first (the narration, word for word)."}
+        if not hashtags.key_list(gemini_keys()):
+            return {"ok": False, "error": "The storyboard needs a Gemini key - add one in the Settings tab."}
+        if not self._run(self._s3d_plan_task, script.strip()):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _s3d_plan_task(self, script):
+        progress, log = self._s3d_logger()
+        progress("Gemini is making the storyboard…", None)
+        board = scene3d.plan(script, gemini_keys(), log)
+        self._emit("s3Plan", board=board)
+
+    def s3d_render(self, title, script, board, opts):
+        if not scene3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.S3D_DEFAULTS, **(opts or {})}
+        self.s3d_save(opts)
+        if not board or not board.get("shots"):
+            return {"ok": False, "error": "Make the storyboard first (step 1)."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick another music option."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._s3d_render_task, (title or "").strip() or "2D-3D", script.strip(), board, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _s3d_render_task(self, title, script, board, opts):
+        """AI Studio reads the script (Flow Music makes the music), Whisper times the words, every shot starts at
+        its words, and the headless Chrome draws the frames."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._s3d_logger()
+        ffmpeg, ffprobe = self._tools()
+        folder = os.path.join(self._s3d_root(), safe_name(title, fallback="2D-3D", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        pj = os.path.join(folder, "project.json")
+        try:
+            with open(pj, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        voice = os.path.join(folder, "voice.wav")
+        need_voice = (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
+                      or old.get("voiceStyle") != opts["voiceStyle"])
+        music = None
+        if opts["music"] == "file":
+            music = os.path.join(folder, "music" + os.path.splitext(opts["musicFile"])[1].lower())
+            shutil.copyfile(opts["musicFile"], music)
+        elif opts["music"] == "flow":
+            music = os.path.join(folder, "music.wav")
+        need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
+        if need_voice or need_music:
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                if need_voice:
+                    chunks = story.narration_chunks([{"text": t} for t in story._sentences(script)])
+                    parts = []
+                    for k, text in enumerate(chunks):
+                        progress(f"Narrating in AI Studio ({k + 1}/{len(chunks)})…", 0.02 + 0.2 * k / len(chunks))
+                        parts.append(s.tts(text, os.path.join(folder, f"voice_part{k + 1}.wav"), opts["voice"], opts["voiceStyle"]))
+                    story.join_audio(ffmpeg, parts, voice)
+                    for part in parts:
+                        os.remove(part)
+                if need_music:
+                    progress("Making the background music in Flow Music…", 0.25)
+                    s.music(opts["musicPrompt"], music)
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
+                       "musicPrompt": opts["musicPrompt"], "board": board}, f, ensure_ascii=False, indent=1)
+        progress("Timing the shots on the narration…", 0.3)
+        _, words = self._stick_words(voice, log)
+        spec, duration = scene3d.timed_spec(board, words)
+        log(f"{len(spec['shots'])} shots over {duration:.1f} s")
+        ass = scene3d.write_captions(os.path.join(folder, "captions.ass"), words) if opts["captions"] else None
+        dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
+        root, _ = self._story_profile(opts)
+        scene3d.render(scene3d.chrome_exe(root), ffmpeg, spec, dst, duration, voice=voice, music=music, ass=ass,
+                       on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v), should_cancel=cancel, log=log)
+        self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
+        self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")
@@ -2579,7 +2715,9 @@ class Api:
                 "palettes": [{"id": k, "label": v["label"],
                               "colors": ["#%02x%02x%02x" % v[c] for c in ("top", "accent", "shirt")]}
                              for k, v in stickman.PALETTES.items()],
-                "scenes": stickman.SCENES, "icons": stickman.ICONS, "moods": stickman.MOODS}
+                "scenes": stickman.SCENES, "icons": stickman.ICONS, "moods": stickman.MOODS,
+                "characters": self._story_characters() if story else [],
+                "paintStyles": [{"id": k, "label": v[0]} for k, v in stickman.PAINT_STYLES.items()]}
 
     def stick_save(self, opts):
         save_setting("stickman", {**self.STICK_DEFAULTS,
@@ -2600,6 +2738,8 @@ class Api:
         from_file = opts["voiceSource"] == "file" and os.path.isfile(opts.get("voiceFile") or "")
         if len(script.split()) < 5 and not from_file:
             return {"ok": False, "error": "Paste the script first, or choose your voice file (its words become the script)."}
+        if opts["pictures"] == "painted" and not opts.get("character"):
+            return {"ok": False, "error": "Choose the stick figure character first (or draw one in Flow)."}
         if not self._run(self._stick_plan_task, script, opts):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
@@ -2634,9 +2774,15 @@ class Api:
             self._emit("skScript", script=script)
         progress("Picking a scene for every sentence…", None)
         local = smartcut.DEFAULT_LLM if smartcut and smartcut.DEFAULT_LLM in (smartcut.ollama_models() or []) else ""
-        scenes, engine_name = stickman.plan(script, gemini_keys(), local, log)
+        if opts["pictures"] == "painted":  # Flow paints the scenes: a picture description for each, 16:9
+            _, char = self._story_character(opts["character"])
+            scenes, engine_name = story.plan_scenes(script, char, gemini_keys(), local, False, log, "16:9")
+            for sc in scenes:  # a long YouTube video: no TikTok hook card or burst words over the pictures
+                sc["title"], sc["pop"] = "", ""
+        else:
+            scenes, engine_name = stickman.plan(script, gemini_keys(), local, log)
         log(f"{len(scenes)} scenes planned with {engine_name}")
-        self._emit("skScenes", scenes=scenes, engine=engine_name)
+        self._emit("skScenes", scenes=scenes, engine=engine_name, kind=opts["pictures"])
 
     def stick_render(self, title, scenes, opts):
         if not stickman:
@@ -2650,12 +2796,16 @@ class Api:
             return {"ok": False, "error": "Choose your voice file, or let AI Studio read the script."}
         if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
             return {"ok": False, "error": "Choose the music file, or pick another music option."}
-        if opts["voiceSource"] == "studio" or opts["music"] == "flow":
+        painted = opts["pictures"] == "painted"
+        if painted and not opts.get("character"):
+            return {"ok": False, "error": "Choose the stick figure character first (or draw one in Flow)."}
+        if painted or opts["voiceSource"] == "studio" or opts["music"] == "flow":
             try:
                 self._story_profile(opts)
             except RuntimeError as ex:
                 return {"ok": False, "error": str(ex)}
-        if not self._run(self._stick_render_task, (title or "").strip() or "Stickman", scenes, opts):
+        task = self._stick_paint_task if painted else self._stick_render_task
+        if not self._run(task, (title or "").strip() or "Stickman", scenes, opts):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
@@ -2722,14 +2872,129 @@ class Api:
         self._notify("Stickman video finished", f"{title} ({res['duration']:.0f} s)")
         self._emit("skDone", path=dst, name=os.path.basename(dst), duration=res["duration"], title=title)
 
-    def _story_prepare(self, title, slug, scenes, opts, progress, log, cancel):
+    def stick_make_character(self, name, description, opts):
+        """A stick figure character for the painted stickman videos, drawn in Flow (kept with the Story characters)."""
+        if not stickman or not story:
+            return {"ok": False, "error": "Not available in this edition."}
+        if not (name or "").strip() or not (description or "").strip():
+            return {"ok": False, "error": "Write the character's name and looks first."}
+        opts = {**self.STICK_DEFAULTS, **(opts or {})}
+        self.stick_save(opts)
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._stick_character_task, name.strip(), description.strip(), opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _stick_character_task(self, name, description, opts):
+        self._edit_cancel.clear()
+        progress, log = self._stick_logger()
+        style = (stickman.PAINT_STYLES.get(opts.get("paintStyle")) or stickman.PAINT_STYLES["dark"])[1]
+        slug = self._draw_character(name, stickman.paint_character(description), style, opts, progress, log)
+        self._emit("skCharacter", slug=slug, characters=self._story_characters())
+
+    def _stick_paint_task(self, title, scenes, opts):
+        """Painted stickman video (16:9, as long as the narration): Flow paints every scene with the stick figure
+        character, then the Story pipeline narrates, times and renders it."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._stick_logger()
+        sopts = {**self.STORY_DEFAULTS,
+                 **{k: opts[k] for k in ("profile", "voice", "voiceStyle", "music", "musicPrompt", "musicFile",
+                                         "captions", "motion", "voiceSource", "voiceFile")},
+                 "character": opts["character"], "artStyle": stickman.PAINT_STYLE, "frame": "16:9", "stock": False,
+                 "sceneMotion": False, "length": "short", "captionPos": opts.get("captionPos") or "bottom",
+                 "flowAgent": opts.get("flowAgent", True)}
+        if not self._chrome_lock.acquire(blocking=False):
+            progress("Waiting for Chrome (another task is using it)…")
+            self._chrome_lock.acquire()
+        try:
+            ctx = self._story_prepare(title, opts["character"], scenes, sopts, progress, log, cancel,
+                                      root_dir=self._stick_root())
+        finally:
+            self._chrome_lock.release()
+        res = self._story_finish(ctx, progress, log, cancel)
+        thumb = self._stick_thumbnail(ctx, title, progress, log, cancel) if opts.get("thumbnail") else ""
+        self._emit("skDone", path=res["path"], name=os.path.basename(res["path"]), duration=res["duration"], title=title,
+                   thumbnail=thumb)
+
+    def _stick_thumbnail(self, ctx, title, progress, log, cancel):
+        """A 16:9 YouTube thumbnail for the painted stickman video: Gemini looks at the scene pictures and the
+        narration, picks the strongest picture and writes the prompt with a short hook; Flow draws it with that picture
+        (and the character sheet) as references. Returns its path, or "" (the video is kept either way)."""
+        import cv2
+        keys = gemini_keys()
+        if not hashtags.key_list(keys):
+            log("Thumbnail: skipped - it needs a Gemini key (Settings tab)")
+            return ""
+        folder, opts = ctx["folder"], ctx["opts"]
+        with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+            project = json.load(f)
+        pics = [os.path.join(folder, s["image"]) for s in project["scenes"] if s.get("image")]
+        pics = [p for p in pics if os.path.isfile(p)]
+        if not pics:
+            log("Thumbnail: no scene picture to start from")
+            return ""
+        tmp = tempfile.mkdtemp(prefix="grabber-thumb-")
+        try:
+            frames = []  # up to 10 pictures spread over the story, small JPEGs for Gemini
+            for k, p in enumerate(pics[i * len(pics) // 10] for i in range(min(10, len(pics)))):
+                img = story.read_image(p)
+                small = os.path.join(tmp, f"f{k}.jpg")
+                story.write_image(small, cv2.resize(img, (1280, round(1280 * img.shape[0] / img.shape[1])),
+                                                    interpolation=cv2.INTER_AREA))
+                frames.append(small)
+            progress("Thumbnail: Gemini looks at the pictures…", None)
+            plan = smartcut.thumbnail_plan(keys, title, project.get("narration", "")[:6000], frames, "", "16:9", log)
+            if not plan:
+                log("Thumbnail: no Gemini key answered")
+                return ""
+            idx, text, prompt = plan
+            log(f'Thumbnail: picture {idx + 1}/{len(frames)} as the reference, hook "{text}"')
+            _, char = self._story_character(opts["character"])
+            sheet = os.path.join(self._story_root(), "Characters", opts["character"], char.get("sheet") or "")
+            refs = [frames[idx]] + ([sheet] if char.get("sheet") and os.path.isfile(sheet) else [])
+            raw = os.path.join(tmp, "thumbnail.jpg")
+            root, profile = self._story_profile(opts)
+            if not self._chrome_lock.acquire(blocking=False):
+                progress("Thumbnail: waiting for Chrome (another task is using it)…", None)
+                self._chrome_lock.acquire()
+            try:
+                with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                    progress("Thumbnail: Flow draws it…", None)
+                    _, failed = s.flow_pictures([(prompt, raw)], refs=refs, ratio="16:9")
+            finally:
+                self._chrome_lock.release()
+            if failed or not os.path.isfile(raw):
+                log("Thumbnail: Flow could not draw it")
+                return ""
+            clean = os.path.join(tmp, "clean.jpg")
+            story.clean_thumbnail(raw, clean)  # Flow's corner mark
+            dst = editor.unique_output(folder, f"{safe_name(title, fallback='video', limit=100)} thumbnail", ".jpg")
+            img = story.read_image(clean)  # YouTube: 1280 x 720, under 2 MB
+            story.write_image(dst, cv2.resize(img, (1280, 720), interpolation=cv2.INTER_AREA))
+            log(f"Thumbnail saved: {os.path.basename(dst)}")
+            return dst
+        except (editor.Cancelled, labs.Cancelled, story.Cancelled):
+            raise
+        except Exception as ex:  # noqa: BLE001 - the video is done: a thumbnail that fails only says so
+            log(f"Thumbnail failed: {str(ex)[:200]}")
+            return ""
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    UNUSUAL_WAITS = [180, 300, 600, 900, 1200]  # seconds: the pauses when Flow reports unusual activity
+
+    def _story_prepare(self, title, slug, scenes, opts, progress, log, cancel, root_dir=None):
         """The Chrome part of a story (voice, music, pictures) plus the pictures' clean-up and the stock footage."""
         ffmpeg, ffprobe = self._tools()
         root, profile = self._story_profile(opts)
         char_dir, char = self._story_character(slug)
         refs = [os.path.join(char_dir, char["sheet"])] if char_dir else []
         style = char.get("style") or opts.get("artStyle") or story.DEFAULT_STYLE
-        folder = os.path.join(self._story_root(), safe_name(title, fallback="Story", limit=80))
+        folder = os.path.join(root_dir or self._story_root(), safe_name(title, fallback="Story", limit=80))
         os.makedirs(os.path.join(folder, "images", "original"), exist_ok=True)
         pj = os.path.join(folder, "project.json")
         old = {}
@@ -2740,9 +3005,18 @@ class Api:
             except (OSError, ValueError):
                 old = {}
         old_prompts = {s.get("prompt"): s.get("original") for s in old.get("scenes") or []}
+        ratio = "16:9" if opts.get("frame") == "16:9" else "9:16"
         narration = " ".join(s["text"].strip() for s in scenes)
         voice = os.path.join(folder, "voice.wav")
         need_voice = not os.path.isfile(voice) or old.get("narration") != narration or old.get("voiceName") != opts["voice"]
+        voice_file = opts["voiceFile"] if opts.get("voiceSource") == "file" else ""  # the painted stickman's own voice
+        if voice_file:
+            if not os.path.isfile(voice) or old.get("voiceFrom") != voice_file:
+                r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", voice_file, "-ac", "1", "-ar", "48000",
+                                 voice])
+                if r.returncode != 0:
+                    raise RuntimeError("Can't read the voice file: " + r.stderr.strip()[-200:])
+            need_voice = False
 
         music = None
         if opts["music"] == "file":
@@ -2753,9 +3027,12 @@ class Api:
         need_music = opts["music"] == "flow" and (not os.path.isfile(os.path.join(folder, music))
                                                   or old.get("musicPrompt") != opts["musicPrompt"])
         project = {"title": title, "character": slug, "narration": narration, "voice": "voice.wav", "voiceName": opts["voice"],
+                   **({"voiceFrom": voice_file} if voice_file else {}),
                    "music": music, "musicPrompt": opts["musicPrompt"], "flowProject": old.get("flowProject"),
                    "options": {"captions": bool(opts["captions"]), "musicVolume": 0.22, "motion": opts["motion"],
-                               "minLength": 62 if opts["length"] == "long" else 0, "captionPos": opts["captionPos"]},
+                               "minLength": 62 if opts["length"] == "long" and ratio == "9:16" else 0,  # 16:9: as long
+                               "captionPos": opts["captionPos"],  # as the narration
+                               **({"width": 1920, "height": 1080} if ratio == "16:9" else {})},
                    "scenes": scenes}
 
         def save():
@@ -2767,7 +3044,7 @@ class Api:
             self._story_stock(folder, scenes, old, pixabay_key(), lambda text, _v=None: progress(text, None), log, save)
         jobs = []
         for i, s in enumerate(scenes):
-            s["prompt"] = story.scene_prompt(s, char, style)
+            s["prompt"] = story.scene_prompt(s, char, style, ratio)
             reuse = old_prompts.get(s["prompt"])
             if reuse and os.path.isfile(os.path.join(folder, reuse)):  # same picture asked as last time: keep it
                 s["original"] = reuse
@@ -2812,11 +3089,31 @@ class Api:
                     if done[0]:
                         log(f"Continuing: {done[0]} of {total} pictures are already done")
                     progress(f"Pictures {done[0]}/{total}…", 0.15 + 0.55 * done[0] / total)
-                    _, failed = s.flow_pictures(jobs, refs, project.get("flowProject"), hires=opts.get("hires", True),
-                                                on_picture=picture, on_project=flow_project)
+                    for attempt, wait in enumerate(self.UNUSUAL_WAITS + [None]):
+                        try:
+                            _, failed = s.flow_pictures(jobs, refs, project.get("flowProject"), ratio,
+                                                        hires=opts.get("hires", True), on_picture=picture,
+                                                        on_project=flow_project, agent=bool(opts.get("flowAgent")))
+                            break
+                        except labs.LabsError as ex:
+                            # Flow lets pictures through again after a pause: wait, then go on with the pictures
+                            # still missing in the same project (the saved ones are kept)
+                            if "unusual activity" not in str(ex) or wait is None:
+                                raise
+                            log(f"Flow reports unusual activity ({done[0]} of {total} pictures done) - waiting "
+                                f"{wait // 60} minutes, then going on with the rest (pause {attempt + 1} of "
+                                f"{len(self.UNUSUAL_WAITS)})")
+                            for left in range(wait, 0, -1):
+                                if cancel():
+                                    raise labs.Cancelled() from None
+                                if left % 10 == 0:
+                                    progress(f"Pictures {done[0]}/{total} - Flow asked for a pause, going on in "
+                                             f"{left // 60}:{left % 60:02d}…", 0.15 + 0.55 * done[0] / total)
+                                time.sleep(1)
+                            jobs = [j for j in jobs if not os.path.isfile(j[1])]
                     if failed:
                         log(f"{len(failed)} picture(s) failed - trying them once more")
-                        _, failed = s.flow_pictures(failed, refs, project["flowProject"], hires=opts.get("hires", True),
+                        _, failed = s.flow_pictures(failed, refs, project["flowProject"], ratio, hires=opts.get("hires", True),
                                                     on_picture=picture, on_project=flow_project)
                     if failed:
                         raise RuntimeError(f"Flow could not draw {len(failed)} scene(s). Change their description and "
@@ -2846,7 +3143,7 @@ class Api:
                 return
             try:
                 with labs.Session(root, profile, shots, log, cancel) as sess:
-                    sess.flow_pictures(jobs, [src], None, hires=opts.get("hires", True))
+                    sess.flow_pictures(jobs, [src], None, opts.get("frame") or "9:16", hires=opts.get("hires", True))
             except (tiktok.ChromeBusy, tiktok.PostError) as ex:
                 log(f"{what} stays still ({str(ex)[:160]})")
                 return False
@@ -2916,7 +3213,7 @@ class Api:
                 try:
                     with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as sess:
                         failed = sess.flow_pictures_tabs([(src, jobs) for _, src, _, jobs, _ in part],
-                                                         hires=opts.get("hires", True))
+                                                         opts.get("frame") or "9:16", hires=opts.get("hires", True))
                 except labs.Cancelled:
                     raise
                 except (tiktok.ChromeBusy, tiktok.PostError) as ex:  # Chrome itself: asking again only waits longer

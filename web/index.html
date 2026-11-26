@@ -305,7 +305,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -885,12 +885,27 @@
 
         <div class="ed-body sk-only owner-only">
           <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card" id="skCharCard" hidden>
+              <div class="list-head"><b>Stick figure character</b><div class="ed-spacer"></div>
+                <select id="skChar" class="st-char-select"></select></div>
+              <div class="st-char">
+                <img id="skCharImg" alt="" hidden>
+                <div class="st-char-new" id="skCharNew">
+                  <input id="skCharName" placeholder="Name, e.g. You" spellcheck="false">
+                  <select id="skPaintStyle" title="The art style of this character and of every scene drawn with it"></select>
+                  <textarea id="skCharLooks" rows="2" placeholder="Looks: short messy dark hair, a dark olive-green hooded parka, a red scarf, a grey backpack, brown boots"></textarea>
+                  <div class="ed-actions">
+                    <button class="btn primary sm" id="skCharMake" title="Draws a sheet of the stick figure (front, 3/4, side, back) in Google Flow - big round white head, thin black stick limbs">Draw in Flow</button>
+                  </div>
+                </div>
+              </div>
+            </div>
             <div class="st-card st-grow">
               <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="skEngine"></span></div>
               <input id="skTitle" placeholder="Title of the video, e.g. He Survived Both Bombs" spellcheck="false">
               <textarea id="skScript" rows="5" placeholder="Paste the narration, word for word. With your own voice file you can leave this empty: its words become the script."></textarea>
               <div class="ed-actions st-plan-row">
-                <span class="muted st-hint">Every frame is drawn with code — no AI pictures. Gemini picks a scene template for each sentence; change any of them before rendering.</span>
+                <span class="muted st-hint" id="skHint"></span>
                 <button class="btn primary sm" id="skPlan">Split into scenes</button>
               </div>
               <div class="file-list" id="skScenes"></div>
@@ -898,6 +913,19 @@
             <div class="sc-log mono" id="skLog"></div>
           </div>
           <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Pictures</div>
+              <div class="chips" id="skPictures"><button data-v="code" class="on">Drawn with code — 9:16</button><button data-v="painted">Painted by Flow — 16:9, long video</button></div>
+              <label class="ed-field sk-paint">Motion<select id="skMotion">
+                <option value="simple">Simple — one slow zoom per picture</option>
+                <option value="dynamic">Dynamic — camera cuts, punches on key words, light effects</option></select></label>
+              <label class="ed-field sk-paint">Captions on the screen<select id="skCaptionPos">
+                <option value="bottom">Bottom</option>
+                <option value="middle">Middle</option>
+                <option value="top">Top</option></select></label>
+              <label class="ed-check sk-paint" title="After the render, Gemini picks the strongest scene picture and writes a short hook; Flow draws a 16:9 thumbnail from it (1280 x 720, saved next to the video)"><input type="checkbox" id="skThumb" checked> Make a YouTube thumbnail (Flow)</label>
+              <label class="ed-check sk-paint" title="Flow's agent gets 12 scenes in one message and draws them as a batch, instead of one prompt at a time (far fewer steps in Flow). The pictures it does not make are drawn one by one."><input type="checkbox" id="skAgent" checked> Draw the pictures with Flow agent (12 at a time)</label>
+            </div>
             <div class="ed-group">
               <div class="ed-title">Voice</div>
               <div class="chips" id="skVoiceSource"><button data-v="studio" class="on">AI Studio reads it</button><button data-v="file">My voice file</button></div>
@@ -918,8 +946,8 @@
             </div>
             <div class="ed-group">
               <div class="ed-title">Look</div>
-              <div class="sk-palettes" id="skPalettes"></div>
-              <label class="ed-field">Length<select id="skLength">
+              <div class="sk-palettes sk-code" id="skPalettes"></div>
+              <label class="ed-field sk-code">Length<select id="skLength">
                 <option value="long">Over 1 minute — always at least 1:02 (the last scene holds on if the narration is shorter)</option>
                 <option value="short">Short — as long as the narration</option></select></label>
               <label class="ed-check"><input type="checkbox" id="skCaptions" checked> Captions — words light up as they are spoken</label>
@@ -936,6 +964,57 @@
                   <button class="btn primary sm" id="skEdit">Open in Editor</button>
                   <button class="btn ghost sm" id="skPost">Post to TikTok</button>
                   <button class="btn ghost sm" id="skShow">Show file</button>
+                  <button class="btn ghost sm" id="skShowThumb" hidden>Show thumbnail</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="ed-body s3-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="s3Engine"></span></div>
+              <input id="s3Title" placeholder="Title of the video, e.g. Why the Second Draw Always Wins" spellcheck="false">
+              <textarea id="s3Script" rows="5" placeholder="Paste the narration, word for word (about 1 minute: 150-220 words). A strange story, then the twist, then the simple science behind it."></textarea>
+              <div class="ed-actions st-plan-row">
+                <span class="muted st-hint">2D cartoon people in 3D places, the camera always moving. Gemini makes the storyboard: the people, the places and every shot (it starts on the words in “From”).</span>
+                <button class="btn primary sm" id="s3Plan">Make the storyboard</button>
+              </div>
+              <div class="file-list" id="s3Shots"></div>
+            </div>
+            <div class="sc-log mono" id="s3Log"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice (AI Studio)</div>
+              <label class="ed-field">Chrome profile signed in to Google<select id="s3Profile"></select></label>
+              <label class="ed-field">Voice<input id="s3Voice" list="stVoices" spellcheck="false"></label>
+              <label class="ed-field">How it reads<textarea id="s3VoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="s3Music"><button data-v="none" class="on">None</button><button data-v="flow">Make in Flow Music</button><button data-v="file">My file</button></div>
+              <textarea id="s3MusicPrompt" rows="3"></textarea>
+              <button class="btn ghost sm" id="s3MusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="s3MusicName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <label class="ed-check"><input type="checkbox" id="s3Captions" checked> Captions — one word at a time, in the middle</label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="s3Track"><div class="fill" id="s3Fill"></div></div>
+              <div class="ed-status" id="s3Status">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="s3Start">2 · Render video</button>
+                <button class="btn danger hidden" id="s3Cancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="s3Done" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="s3Edit">Open in Editor</button>
+                  <button class="btn ghost sm" id="s3Post">Post to TikTok</button>
+                  <button class="btn ghost sm" id="s3Show">Show file</button>
                 </div>
               </div>
             </div>
@@ -1146,6 +1225,7 @@
   <script src="smartcut.js"></script>
   <script src="story.js"></script>
   <script src="stickman.js"></script>
+  <script src="s3d.js"></script>
   <script src="sync.js"></script>
 </body>
 </html>
