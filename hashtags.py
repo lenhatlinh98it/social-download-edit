@@ -25,13 +25,13 @@ class HashtagError(Exception):
     pass
 
 
-def _ask(key, model, prompt, search):
+def _ask(key, model, prompt, search, timeout=60):
     body = {"model": model, "input": prompt}
     if search:
         body["tools"] = [{"type": "google_search"}]
     req = urllib.request.Request(ENDPOINT, data=json.dumps(body).encode("utf-8"), method="POST", headers={
         "x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": API_REVISION})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 

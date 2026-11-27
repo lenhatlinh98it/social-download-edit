@@ -184,6 +184,93 @@ SETS.tent = function (def, p) {
     g.strokeStyle = "#e0c070"; g.lineWidth = 5; g.beginPath(); g.arc(w / 2, h / 2, 30, 0, 7); g.stroke(); g.beginPath(); g.arc(w / 2, h / 2, 12, 0, 7); g.stroke(); }) }), 0.6, 3.1, -4.55, p, false);
 };
 
+/* a railway line through the countryside: two steel rails on sleepers and a bed of stones, running away from the
+   camera along -z (x = 0), grass and trees on both sides, telegraph poles with wires, a signal and a little hut */
+SETS.rail = function (def, p) {
+  const night = def.time === "night" || def.time === "fog";
+  const g0 = mesh(new THREE.PlaneGeometry(120, 220), LM({ map: dirtTex(night ? "#2e3a2c" : "#55693f") }), 0, 0, -80, p, false); g0.rotation.x = -Math.PI / 2;
+  const r = rnd(def.seed || 41), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), s = new THREE.Vector3();
+  // the stone bed (a low mound) and thousands of stones on it
+  const bed = mesh(new THREE.BoxGeometry(3.4, 0.22, 200), LM({ color: col("#6f6a63"), roughness: 1 }), 0, 0.11, -90, p, false); bed.receiveShadow = true;
+  const stone = new THREE.IcosahedronGeometry(0.07, 0); const NS = 14000;
+  const stones = new THREE.InstancedMesh(stone, LM({ color: col("#ffffff"), roughness: 0.95, flatShading: true }), NS);
+  for (let i = 0; i < NS; i++) {
+    v.set((r() - 0.5) * 3.3, 0.22 + r() * 0.04, 8 - r() * 160); e.set(r() * 6, r() * 6, r() * 6); q.setFromEuler(e);
+    const k = 0.6 + r() * 0.9; s.set(k, k * (0.6 + r() * 0.4), k); m4.compose(v, q, s); stones.setMatrixAt(i, m4);
+    stones.setColorAt(i, col(["#7d7870", "#8e8a83", "#6a665f", "#9a958c", "#5b5852"][Math.floor(r() * 5)]));
+  }
+  stones.receiveShadow = true; stones.castShadow = true; p.add(stones);
+  // sleepers (wooden ties) every 0.62 m, and the two rails on top
+  const NT = 260, tie = new THREE.InstancedMesh(roundBox(2.5, 0.14, 0.24), LM({ color: col("#5a4232"), roughness: 0.9 }), NT);
+  for (let i = 0; i < NT; i++) { v.set((r() - 0.5) * 0.06, 0.29, 8 - i * 0.62); q.setFromEuler(e.set(0, (r() - 0.5) * 0.03, 0)); m4.compose(v, q, s.set(1, 1, 1)); tie.setMatrixAt(i, m4); }
+  tie.castShadow = tie.receiveShadow = true; p.add(tie);
+  for (const x of [-0.72, 0.72]) {
+    box(0.08, 0.12, 165, "#8d8f94", x, 0.42, -74.5, p).material = LM({ color: col("#9a9ca2"), metalness: 0.85, roughness: 0.3 });
+    box(0.16, 0.03, 165, "#4a4038", x, 0.37, -74.5, p);
+  }
+  // grass, rocks and a forest on both sides, the line kept clear
+  scatterNature(p, [-14, 14, -60, 7], { seed: 43, grass: 12000, rocks: 40, trees: 46, treeX: [5, 26], treeZ: [-110, 4], tall: 1.4,
+    clear: [0, -30, 2.2, 40], grassColors: night ? ["#2e4a32", "#365638", "#284030", "#3c5a3a"] : ["#5f8a3e", "#6f9a46", "#507a36", "#7aa24e"] });
+  // telegraph poles with sagging wires along the left side
+  const poles = [];
+  for (let z = 4; z > -150; z -= 12) { box(0.16, 6.2, 0.16, "#4a3424", -3.6, 3.1, z, p); box(1.4, 0.1, 0.1, "#4a3424", -3.6, 5.8, z, p); poles.push(z); }
+  for (const dx of [-0.55, 0.55]) for (let i = 0; i + 1 < poles.length; i++) {
+    const a = new THREE.Vector3(-3.6 + dx, 5.86, poles[i]), b = new THREE.Vector3(-3.6 + dx, 5.86, poles[i + 1]), mid = a.clone().lerp(b, 0.5); mid.y -= 0.45;
+    p.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(12)), new THREE.LineBasicMaterial({ color: 0x15151a })));
+  }
+  // a signal post with a red lamp, and a small hut by the line
+  box(0.12, 4.2, 0.12, "#2a2a2e", 2.6, 2.1, -16, p); box(0.5, 0.9, 0.3, "#1d1d22", 2.6, 4.0, -16, p);
+  const lamp = mesh(new THREE.SphereGeometry(0.13, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff2a1a }), 2.6, 4.15, -15.84, p, false);
+  const ll = new THREE.PointLight(0xff3020, 3, 9, 1.6); ll.position.set(2.6, 4.15, -15.4); p.add(ll); lamp.userData.glow = true;
+  box(2.6, 2.2, 2.2, "#7a5a44", -5.2, 1.1, -9, p); const roof = box(3.0, 0.14, 2.6, "#3a2a22", -5.2, 2.35, -9, p); roof.rotation.z = 0.08;
+  box(0.6, 0.6, 0.05, "#f0c070", -4.1, 1.3, -7.88, p).material = LM({ color: col("#f0c070"), emissive: col("#c08030"), emissiveIntensity: night ? 0.9 : 0.1 });
+};
+
+/* inside a locomotive's driving cab: the boiler's back with gauges, levers and a glowing firebox, green walls with
+   round windows to the night, a plank floor; open toward the camera (+z) */
+SETS.cab = function (def, p) {
+  const night = def.time !== "day";
+  const fl = mesh(new THREE.PlaneGeometry(5, 5), LM({ map: canvasTex(256, 256, (g, w, h) => planks(g, w, h, "#5a3d2a", true, 7)) }), 0, 0, 0, p, false);
+  fl.rotation.x = -Math.PI / 2; fl.receiveShadow = true;
+  const metal = (c, r) => LM({ color: col(c), metalness: 0.6, roughness: r || 0.45 });
+  const wall = (w, h, x, y, z, ry, c) => { const m = mesh(new THREE.PlaneGeometry(w, h), LM({ color: col(c), side: THREE.DoubleSide }), x, y, z, p); m.rotation.y = ry; return m; };
+  wall(4.4, 3.2, 0, 1.6, -1.9, 0, "#262a2e");                      // the boiler's back plate
+  wall(4.4, 3.2, -2.1, 1.6, 0.2, Math.PI / 2, "#1f6b3a"); wall(4.4, 3.2, 2.1, 1.6, 0.2, -Math.PI / 2, "#1f6b3a");
+  box(4.4, 0.12, 4.4, "#16422a", 0, 3.2, 0.2, p);                   // roof
+  for (const x of [-2.08, 2.08]) {                                   // round windows to the outside
+    const win = mesh(new THREE.CircleGeometry(0.42, 32), new THREE.MeshBasicMaterial({ color: night ? 0x5f7fb8 : 0xbfe0ff }), x * 0.99, 2.0, -0.6, p, false);
+    win.rotation.y = x < 0 ? Math.PI / 2 : -Math.PI / 2;
+    const ring = mesh(new THREE.TorusGeometry(0.44, 0.06, 10, 32), metal("#d08a2a", 0.3), x * 0.985, 2.0, -0.6, p); ring.rotation.y = Math.PI / 2;
+  }
+  box(1.0, 0.8, 0.12, "#1a1a1c", 0, 0.75, -1.84, p);                // the firebox door, glowing
+  const fire = mesh(new THREE.PlaneGeometry(0.7, 0.45), new THREE.MeshBasicMaterial({ color: 0xffa020 }), 0, 0.75, -1.77, p, false);
+  const fl2 = new THREE.PointLight(0xff8a20, 4, 6, 1.5); fl2.position.set(0, 0.9, -1.2); p.add(fl2);
+  S3D.fires = (S3D.fires || []).concat([{ grp: fire, l: fl2, base: 4, seed: 3 }]);
+  const dial = canvasTex(128, 128, (g, w, h) => { g.fillStyle = "#f4efe2"; g.fillRect(0, 0, w, h); g.strokeStyle = "#222"; g.lineWidth = 3;
+    for (let i = 0; i < 9; i++) { const a = Math.PI * (0.75 + i * 0.1875); g.beginPath(); g.moveTo(64 + Math.cos(a) * 44, 64 + Math.sin(a) * 44); g.lineTo(64 + Math.cos(a) * 54, 64 + Math.sin(a) * 54); g.stroke(); }
+    g.strokeStyle = "#c62828"; g.lineWidth = 4; g.beginPath(); g.moveTo(64, 64); g.lineTo(96, 40); g.stroke(); });
+  for (const [x, y] of [[-0.9, 2.3], [0.9, 2.3]]) {                   // gauges
+    mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.08, 32), metal("#c07a2a", 0.3), x, y, -1.82, p).rotation.x = Math.PI / 2;
+    mesh(new THREE.CircleGeometry(0.22, 32), LM({ map: dial }), x, y, -1.77, p, false);
+  }
+  for (const y of [1.55, 1.75]) { const pipe = mesh(new THREE.CylinderGeometry(0.05, 0.05, 4.0, 12), metal("#c9873a", 0.3), 0, y, -1.8, p); pipe.rotation.z = Math.PI / 2; }
+  mesh(new THREE.TorusGeometry(0.22, 0.035, 10, 28), LM({ color: col("#d32f2f") }), 1.3, 1.25, -1.7, p);   // the valve wheel
+  for (let i = 0; i < 3; i++) box(0.42, 0.03, 0.03, "#d32f2f", 1.3, 1.25, -1.7, p).rotation.z = i * Math.PI / 3;
+  for (const x of [-1.1, -0.75]) {                                   // two levers
+    mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.1, 10), metal("#3a3a40"), x, 1.15, -1.5, p).rotation.x = 0.35;
+    mesh(new THREE.SphereGeometry(0.07, 14, 10), LM({ color: col("#d32f2f") }), x, 1.68, -1.33, p);
+  }
+  const lamp = new THREE.PointLight(0xffe0a0, 1.6, 8, 1.6); lamp.position.set(0, 2.9, 0.6); p.add(lamp);
+};
+
+/* an explainer studio: a blue grid floor and a blue grid wall */
+SETS.diagram = function (def, p) {
+  const grid = (rep) => canvasTex(512, 512, (g, w, h) => { g.fillStyle = "#1d4f9c"; g.fillRect(0, 0, w, h); g.strokeStyle = "rgba(190,225,255,0.55)"; g.lineWidth = 3;
+    for (let i = 0; i <= 8; i++) { g.beginPath(); g.moveTo(i * w / 8, 0); g.lineTo(i * w / 8, h); g.stroke(); g.beginPath(); g.moveTo(0, i * h / 8); g.lineTo(w, i * h / 8); g.stroke(); } }, rep);
+  const fl = mesh(new THREE.PlaneGeometry(60, 60), LM({ map: grid([30, 30]) }), 0, 0, -10, p, false); fl.rotation.x = -Math.PI / 2; fl.receiveShadow = true;
+  mesh(new THREE.PlaneGeometry(60, 30), LM({ map: grid([30, 15]), emissive: col("#0d2a5c"), emissiveIntensity: 0.6 }), 0, 15, -14, p, false);
+};
+
 const westernBase = SETS.western;
 SETS.western = function (def, p) {
   westernBase(def, p);
@@ -417,10 +504,21 @@ const POSES = {
   sleep: { sh: [20, 10], el: [40, 10], hip: [6, 10], kn: [0, 0], lay: 90 },
   cheer: { sh: [150, 150], el: [20, 20], hip: [8, 8], kn: [0, 0] },
   sit: { sh: [14, 14], el: [40, 40], hip: [42, 42], kn: [42, 42], drop: 0.36 },
+  // with an object beside them (on their right; the engine mirrors them when it stands on the left)
+  push: { sh: [-50, 82], el: [10, 12], hip: [10, 4], kn: [0, 0], lean: 12 },
+  hug: { sh: [-62, 70], el: [40, 46], hip: [6, 4], kn: [0, 0], lean: 16, head: -10 },
+  press: { sh: [7, 74], el: [5, 26], hip: [3, 3], kn: [0, 0], lean: 5, head: -4 },
+  // acting out the story
+  place: { sh: [28, 18], el: [40, 8], hip: [48, 36], kn: [64, 56], lean: 26, drop: 0.5, head: -16 },   // crouched, the hand on the ground
+  lever: { sh: [7, 64], el: [5, 58], hip: [6, 3], kn: [0, 0], lean: 8, head: -3 },
+  wave: { sh: [7, 150], el: [5, 20], hip: [3, 3], kn: [0, 0], head: 4 },
+  lean: { sh: [10, 118], el: [10, 34], hip: [4, 4], kn: [0, 0], lean: 20, head: 10 },
+  peer: { sh: [7, 152], el: [5, 128], hip: [4, 4], kn: [0, 0], lean: 4, head: 6 },
 };
 
 function poseAt(ac, a, k, t, localT) {
   let name = ac.pose || "stand";
+  const ph = a.seed * 0.37;
   let P = Object.assign({ sh: [0, 0], el: [0, 0], hip: [0, 0], kn: [0, 0], lean: 0, head: 0, drop: 0, lay: 0, item: [null, null] }, POSES[name] || POSES.stand);
   P = JSON.parse(JSON.stringify(P));
   if (name === "sword") {               // wind up, then the swing lands about two thirds into the shot
@@ -437,7 +535,6 @@ function poseAt(ac, a, k, t, localT) {
     P.drop = (P.drop || 0) - Math.abs(Math.cos(ph)) * 0.03;
   }
   if (ac.face === "shock" || ac.face === "scared") P.head += Math.sin(t * 40) * (ac.face === "shock" ? 1.5 : 0.8);
-  const ph = a.seed * 0.37;
   // standing still is never quite still: weight shifts, the head wanders a little
   P.lean = (P.lean || 0) + Math.sin(t * 0.9 + ph) * 1.6;
   P.head = (P.head || 0) + Math.sin(t * 1.3 + ph * 2) * 2.2;
@@ -449,6 +546,16 @@ function poseAt(ac, a, k, t, localT) {
   }
   const act = ac.action || "";
   if (act === "shake" || act === "jostle" || act === "cheer" || act === "hop" || act === "dive") a.act = act;
+  if (name === "push" || name === "hug") { P.lean += Math.sin(t * 18 + ph) * 4; P.sh[1] += Math.sin(t * 18) * 6; }   // straining
+  if (name === "press") P.el[1] += Math.max(0, Math.sin(t * 14)) * 18;   // jabbing the button
+  if (name === "place") {               // bends down, reaches to the ground, then presses the thing on
+    const u = clamp(k / 0.45, 0, 1);
+    P = mixPose(Object.assign({}, POSES.stand, { sh: [7, 7], el: [5, 5], lean: 0, head: 0, drop: 0 }), P, easeOut(u));
+    if (u >= 1) P.el[1] += Math.max(0, Math.sin(t * 16)) * 10;
+  }
+  if (name === "lever") { const w = Math.sin(t * 2.6 + ph); P.sh[1] += w * 26; P.el[1] -= w * 22; P.lean += w * 4; }
+  if (name === "wave") { P.sh[1] += Math.sin(t * 9 + ph) * 24; P.el[1] += Math.sin(t * 9 + ph + 1) * 30; }
+  if (name === "lean") { P.sh[1] += Math.sin(t * 11 + ph) * 18; P.head += Math.sin(t * 8) * 4; }   // shouting, shaking a fist
   if (act === "shake") { P.el[1] += Math.sin(t * 30) * 22; P.sh[1] += Math.sin(t * 30 + 1) * 8; P.head += Math.sin(t * 15) * 3; }
   if (act === "jostle") { P.lean += Math.sin(t * 6 + ph * 3) * 6; P.drop = (P.drop || 0) - Math.abs(Math.sin(t * 6 + ph * 3)) * 0.05; P.head += Math.sin(t * 7 + ph) * 5; }
   if (act === "cheer" || name === "cheer") { P.sh = [P.sh[0] + Math.sin(t * 8 + ph) * 22, P.sh[1] + Math.sin(t * 8 + ph + 1) * 22]; P.drop = -Math.abs(Math.sin(t * 8 + ph)) * 0.1; }
@@ -506,7 +613,28 @@ function placeActors(shot, set, k, t) {
       const u = clamp(localT / 0.55, 0, 1); x += (ac.dir || -1) * easeOut(u) * 1.1; z += easeOut(u) * 0.3;
       a.root.position.set(set.origin + x, Math.sin(u * Math.PI) * 0.45, z);
     } else a.root.position.set(set.origin + x, ac.y || 0, z);
-    const s = ac.scale || 1; a.root.scale.set((ac.flip ? -1 : 1) * s, s, s);
+    if (!a.clip) {                       // a cut through the body: a passenger shows above the window sill only
+      a.clip = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e5); S3D.renderer.localClippingEnabled = true;
+      a.root.traverse((m) => { if (m.material) m.material.clippingPlanes = [a.clip]; });
+    }
+    a.clip.constant = 1e5;
+    const ride = ac.in && (shot._items || []).find((q) => q.it.obj === ac.in);
+    if (ride) {                          // a passenger at a window of a vehicle, on the camera's side
+      const o = ride.o, size = (S3D.objs[ride.it.obj] || {}).size || [2.5, 3.5, 10];
+      const cz = (o.userData.coachZ || [])[0], w = cz !== undefined ? o.userData.coachW : size[0];
+      const h = cz !== undefined ? o.userData.coachH : size[1];
+      const side = S3D.camera.position.x - set.origin >= o.position.x ? 1 : -1;
+      // in a carriage: right in the middle of one of its 8 windows, the body cut at the window's lower edge
+      const sill = o.position.y + h * (cz !== undefined ? 0.476 : 0.5);
+      const wz = cz !== undefined ? cz + o.userData.coachL / 16 : clamp(ac.z || 0, -3, 3);
+      a.root.position.set(set.origin + o.position.x + side * (w / 2 + 0.04), sill - 0.95, o.position.z + wz);
+      a.clip.constant = -sill;
+    }
+    let flip = !!ac.flip;
+    const pic = ["push", "hug", "press", "point", "place"].includes(ac.pose) && (shot.items || []).filter((q) => q.kind === "obj")
+      .sort((p, q) => Math.abs((p.x || 0) - x) - Math.abs((q.x || 0) - x))[0];
+    if (pic) flip = (pic.x || 0) < x;      // reach toward the nearest object
+    const s = ac.scale || 1; a.root.scale.set((flip ? -1 : 1) * s, s, s);
     a.root.lookAt(S3D.camera.position.x, a.root.position.y, S3D.camera.position.z);
     a.root.visible = true;
     // pose: blend from the pose this person had in the last shot
@@ -695,6 +823,7 @@ function camAt(shot, set, k) {
     p = p0.clone().multiplyScalar((1 - u) * (1 - u)).add(ctl.multiplyScalar(2 * u * (1 - u))).add(p2.multiplyScalar(u * u));
   }
   if (c.l2) l.lerp(V(c.l2), u);
+  if (c.follow) { const dz = vehicleZ(c.follow, k) - (c.follow.z || 0); p.z += dz; l.z += dz; }   // rides along with a vehicle
   const fov = lerp(c.fov || 40, c.fov2 || c.fov || 40, u);
   p.x += set.origin; l.x += set.origin;
   // a hand-held feel: a slow, small drift

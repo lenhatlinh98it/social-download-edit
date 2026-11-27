@@ -2682,6 +2682,7 @@ class Api:
                 if need_music:
                     progress("Making the background music in Flow Music…", 0.25)
                     s.music(opts["musicPrompt"], music)
+        self._s3d_items(board, old, opts, progress, log)
         with open(pj, "w", encoding="utf-8") as f:
             json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
                        "musicPrompt": opts["musicPrompt"], "board": board}, f, ensure_ascii=False, indent=1)
@@ -2697,6 +2698,19 @@ class Api:
         self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
         self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    def _s3d_items(self, board, old, opts, progress, log):
+        """Gemini writes a 3D model for each of the story's objects (checked in the headless Chrome); a model is
+        kept from the last render while the object's description and height stay the same."""
+        before = (old.get("board") or {}).get("items") or {}
+        for iid, it in (board.get("items") or {}).items():
+            was = before.get(iid) or {}
+            if not it.get("code") and was.get("code") and was.get("look") == it["look"] and was.get("h") == it["h"]:
+                it["code"] = was["code"]
+        if any(not it.get("code") for it in (board.get("items") or {}).values()):
+            progress("Building the story's objects in 3D…", 0.27)
+            root, _ = self._story_profile(opts)
+            scene3d.build_objects(board, gemini_keys(), scene3d.chrome_exe(root), log)
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")

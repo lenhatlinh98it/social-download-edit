@@ -103,6 +103,7 @@ const TIMES = {
   day_in: { top: "#6fb0e8", bottom: "#cfe6f5", sun: 0xfff1dc, sunI: 1.3, sunPos: [4, 8, 6], hemi: [0xfff4e6, 0x6b5a48, 0.8], fog: "#d9d2c4", fogD: [20, 60], clouds: 0, grade: [1.03, 1.0, 0.96] },
   ship: { top: "#05060f", bottom: "#101634", sun: 0xe8f0ff, sunI: 1.4, sunPos: [3, 8, 5], hemi: [0xd8e4ff, 0x2a3050, 0.75], fog: "#0b1024", fogD: [25, 80], clouds: 0, stars: 1, grade: [0.97, 1.0, 1.06] },
   space: { top: "#020308", bottom: "#070a1c", sun: 0xffffff, sunI: 2.4, sunPos: [10, 6, 8], hemi: [0x8090c0, 0x101020, 0.35], fog: "#000000", fogD: [400, 900], clouds: 0, stars: 1, grade: [1.0, 1.0, 1.04] },
+  fog: { top: "#2a3550", bottom: "#5d6c86", sun: 0xc8d4f0, sunI: 0.9, sunPos: [4, 10, 6], hemi: [0x9aa8c8, 0x3a3a40, 0.85], fog: "#55627a", fogD: [6, 42], clouds: 0.2, sat: 0.9, grade: [0.94, 0.98, 1.06] },
   inside: { top: "#2a1a14", bottom: "#4a2c1e", sun: 0xffc98a, sunI: 0.9, sunPos: [3, 6, 4], hemi: [0xffd9a8, 0x3a2418, 0.55], fog: "#2a1a14", fogD: [12, 40], clouds: 0, grade: [1.06, 0.98, 0.9] },
 };
 
@@ -750,6 +751,13 @@ function setupPost(W, H) {
 function drawOverlay(shot, t) {
   const P = S3D.post, g = P.overG, w = P.overCv.width, h = P.overCv.height;
   g.clearRect(0, 0, w, h);
+  if (shot.rings) {                                         // a sound: yellow rings spreading from the middle
+    for (let i = 0; i < 4; i++) {
+      const u = ((t * 1.3 + i / 4) % 1), R = (0.08 + u * 0.9) * w;
+      g.strokeStyle = `rgba(255,214,60,${(1 - u) * 0.85})`; g.lineWidth = w * 0.022 * (1 - u * 0.6);
+      g.beginPath(); g.arc(w / 2, h * 0.62, R, Math.PI * 1.08, Math.PI * 1.92); g.stroke();
+    }
+  }
   if (shot.speedlines) {
     const r = rnd(Math.floor(t * 20) + 1);
     g.strokeStyle = "rgba(255,255,255,0.75)";
@@ -781,8 +789,8 @@ function s3dSetup(spec) {
     (SETS[def.type] || westernStreet)(def, group);
     for (const pr of def.props || []) if (PROPS[pr.kind]) PROPS[pr.kind](group, pr.x || 0, pr.z || 0, pr.s);
     scene.add(group);
-    const interior = ["saloon", "office", "room", "shop", "hall"].includes(def.type);
-    const tk = def.type === "camp" || def.type === "wall" ? "moonlit" : def.type === "tent" || def.type === "gate" ? "tentnight" : def.type === "space" ? "space" : def.type === "spaceship" || def.type === "control" ? "ship" : interior ? (def.time === "night" || def.type === "saloon" ? "inside" : "day_in") : (def.time === "day" ? "noon" : def.time);
+    const interior = ["saloon", "office", "room", "shop", "hall", "cab"].includes(def.type);
+    const tk = def.type === "camp" || def.type === "wall" ? "moonlit" : def.type === "tent" || def.type === "gate" ? "tentnight" : def.type === "space" ? "space" : def.type === "spaceship" || def.type === "control" ? "ship" : def.type === "diagram" ? "day_in" : interior ? (def.time === "night" || def.type === "saloon" ? "inside" : "day_in") : (def.time === "day" ? "noon" : def.time);
     S3D.sets[def.id || ("set" + i)] = { def, group, origin, time: TIMES[tk] || TIMES.noon };
   });
   for (const [id, look] of Object.entries(spec.cast || {})) { const a = makeActor(id, look); scene.add(a.mesh); a.mesh.visible = false; S3D.actors[id] = a; }
@@ -797,6 +805,9 @@ function s3dSetup(spec) {
   S3D.bullet = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.12, 6, 12), LM({ color: col("#d9843a"), emissive: col("#5a2a08") }));
   S3D.bullet.visible = false; scene.add(S3D.bullet);
   setupPost(W, H);
+  // the story's objects: 3D models built from their scripts (objects.js)
+  S3D.objs = typeof buildObjects === "function" ? buildObjects(spec.objs || {}).objs : {};
+  S3D.objs._coaches = { proto: new THREE.Group(), size: [2.5, 3.9, 0] };   // a standing train: carriages only
   S3D.shots = spec.shots || [];
   S3D.shots.forEach((sh, i) => {
     sh.idx = i;
@@ -809,7 +820,21 @@ function s3dSetup(spec) {
 
 function makeItem(it) {
   const g = new THREE.Group(); g.position.set(it.x || 0, it.y || 0, it.z || 0); g.scale.setScalar(it.s || 1);
-  if (it.kind === "bomb") {
+  if (it.kind === "obj") {               // a 3D model of the story (objects.js), turned a little toward the camera
+    const ob = S3D.objs[it.obj]; if (!ob) return g;
+    const copy = ob.proto.clone(); g.add(copy); g.userData.obj = copy; g.rotation.y = it.ry || 0;
+    if (it.cars > 0) addCoaches(g, ob.size, it.cars);
+    if (it.many > 1) {                   // a display: small things in a grid on a wall, big ones in a row
+      const L = manyLayout(ob.size, it.many), { cols, sx, sy, small } = L;
+      g.userData.copies = [];
+      for (let i = 0; i < L.cols * L.rows && g.userData.copies.length < it.many - 1; i++) {
+        const c = i % cols, r = Math.floor(i / cols);
+        const x = (c - (cols - 1) / 2) * sx, y = small ? r * sy : 0;      // rows go up from the original
+        if (c === (cols - 1) / 2 && r === 0) continue;                   // the original: bottom middle
+        const cp = ob.proto.clone(); cp.position.set(x, y, small ? 0 : -Math.abs(x) * 0.15); g.add(cp); g.userData.copies.push(cp);
+      }
+    }
+  } else if (it.kind === "bomb") {
     const b = mesh(new THREE.SphereGeometry(0.28, 40, 28), LM({ color: col("#2a2a30"), metalness: 0.85, roughness: 0.28 }), 0, 0.28, 0, g);
     cyl(0.05, 0.05, 0.08, "#3a3a3a", 0, 0.58, 0, g); const f = cyl(0.012, 0.012, 0.18, "#c9a24a", 0.04, 0.66, 0, g); f.rotation.z = -0.5;
 
@@ -831,14 +856,121 @@ function makeItem(it) {
   return g;
 }
 
+/* passenger carriages behind a locomotive (which faces +z): lit windows with people in them, gold lines, a round
+   roof, two bogies; one carriage is built once and copied */
+function coachProto(w, h) {
+  const key = w.toFixed(2) + "x" + h.toFixed(2);
+  S3D.coaches = S3D.coaches || {};
+  if (S3D.coaches[key]) return S3D.coaches[key];
+  const L = 9, g = new THREE.Group(), floor = h * 0.24, bodyH = h * 0.62;
+  const r = rnd(77);
+  const side = (lit) => canvasTex(1024, 256, (c, W, H) => {
+    c.fillStyle = lit ? "#000" : "#6e1f22"; c.fillRect(0, 0, W, H);
+    if (!lit) { c.fillStyle = "#d9a441"; c.fillRect(0, H * 0.14, W, 5); c.fillRect(0, H * 0.86, W, 5);
+      c.strokeStyle = "#4a1215"; c.lineWidth = 3; for (let x = 0; x < W; x += W / 8) c.strokeRect(x + 6, H * 0.2, W / 8 - 12, H * 0.62); }
+    for (let i = 0; i < 8; i++) {
+      const x = i * W / 8 + 22, y = H * 0.26, ww = W / 8 - 44, wh = H * 0.36;
+      c.fillStyle = lit ? "#ffd58a" : "#f6c46a"; c.fillRect(x, y, ww, wh);
+      if (!lit && r() < 0.7) {               // a passenger: a round cartoon head, sometimes a hat (inside the window)
+        c.save(); c.beginPath(); c.rect(x, y, ww, wh); c.clip();
+        const hx = x + ww * (0.3 + r() * 0.4), hy = y + wh * 0.62, R = wh * 0.3;
+        c.fillStyle = ["#3a5fa0", "#2f6b3a", "#7a3a8a", "#8a5a2a"][Math.floor(r() * 4)]; c.fillRect(hx - R * 1.1, hy + R * 0.7, R * 2.2, wh);
+        c.fillStyle = "#f7efdd"; c.beginPath(); c.arc(hx, hy, R, 0, 7); c.fill(); c.strokeStyle = "#1c1a19"; c.lineWidth = 3; c.stroke();
+        c.fillStyle = "#1c1a19"; c.beginPath(); c.arc(hx - R * 0.3, hy - R * 0.1, 2.5, 0, 7); c.arc(hx + R * 0.3, hy - R * 0.1, 2.5, 0, 7); c.fill();
+        if (r() < 0.5) { c.fillStyle = ["#222", "#5a3a22", "#c9443a"][Math.floor(r() * 3)]; c.fillRect(hx - R * 1.1, hy - R * 1.05, R * 2.2, R * 0.35); c.fillRect(hx - R * 0.7, hy - R * 1.6, R * 1.4, R * 0.6); }
+        c.restore();
+      }
+      if (!lit) { c.strokeStyle = "#3a1012"; c.lineWidth = 6; c.strokeRect(x, y, ww, wh); }
+    }
+  });
+  const map = side(false), glow = side(true);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH, L), [
+    LM({ map, emissiveMap: glow, emissive: col("#ffb347"), emissiveIntensity: 0.9 }), LM({ map, emissiveMap: glow, emissive: col("#ffb347"), emissiveIntensity: 0.9 }),
+    LM({ color: col("#5a181b") }), LM({ color: col("#5a181b") }), LM({ color: col("#5a181b") }), LM({ color: col("#5a181b") })]);
+  body.position.y = floor + bodyH / 2; body.castShadow = body.receiveShadow = true; g.add(body);
+  const roof = mesh(new THREE.CylinderGeometry(w * 0.52, w * 0.52, L, 24, 1, false, -Math.PI / 2, Math.PI), LM({ color: col("#2b2b30"), roughness: 0.7 }), 0, floor + bodyH, 0, g);
+  roof.rotation.x = Math.PI / 2; roof.scale.set(1, 1, 0.35);
+  box(w * 0.9, h * 0.08, L * 0.98, "#1d1d22", 0, floor - h * 0.03, 0, g);                 // underframe
+  for (const z of [-L * 0.33, L * 0.33]) {                                                 // bogies with four wheels
+    box(w * 0.7, h * 0.07, 2.2, "#2a2a2e", 0, floor * 0.55, z, g);
+    for (const dz of [-0.7, 0.7]) for (const x of [-w * 0.36, w * 0.36]) {
+      const wh = mesh(new THREE.CylinderGeometry(floor * 0.42, floor * 0.42, 0.12, 20), LM({ color: col("#3a3a40"), metalness: 0.7, roughness: 0.4 }), x, floor * 0.42, z + dz, g);
+      wh.rotation.z = Math.PI / 2;
+    }
+  }
+  for (const z of [-L / 2 - 0.25, L / 2 + 0.25]) box(w * 0.5, bodyH * 0.8, 0.5, "#2a2a2e", 0, floor + bodyH * 0.45, z, g);   // gangways
+  S3D.coaches[key] = { g, L, w, h };
+  return S3D.coaches[key];
+}
+
+function addCoaches(g, size, n) {
+  const w = clamp(size[0] * 1.1, 2.4, 3.1), h = clamp(size[1] * 0.92, 3.2, 4.4), C = coachProto(w, h);
+  g.userData.coachZ = []; g.userData.coachW = w; g.userData.coachH = h; g.userData.coachL = C.L;
+  for (let i = 0; i < n; i++) {
+    const z = -(size[2] / 2 + 0.7 + C.L / 2 + i * (C.L + 1.0)), c = C.g.clone(); c.position.z = z; g.add(c); g.userData.coachZ.push(z);
+  }
+}
+
+/* a display of n copies: small things in a grid on a wall (an odd number of columns, the original at the bottom
+   middle), big things in a row */
+function manyLayout(size, n) {
+  const [w, h] = size, small = h < 0.6;
+  let cols = small ? Math.ceil(Math.sqrt(n * 1.4)) : n; if (cols % 2 === 0) cols += 1;
+  return { small, cols, rows: Math.ceil(n / cols), sx: small ? Math.max(w, h) * 1.6 : w * 1.25, sy: Math.max(w, h) * 1.6 };
+}
+
+/* where a vehicle is along z at k (0-1) of its shot, from its acts; its own z when it stands */
+function vehicleZ(it, k) {
+  const acts = it.acts || [], z0 = it.z || 0, u = clamp(k, 0, 1);
+  if (acts.includes("arrive")) return z0 - 70 * Math.pow(1 - u, 2);
+  if (acts.includes("brake")) return z0 - 9 * Math.pow(1 - u, 2);
+  if (acts.includes("pass")) return z0 - 45 + 60 * u;
+  if (acts.includes("run")) return z0 + (u - 0.5) * 30;
+  return z0;
+}
+
 function updateItems(shot, k, t) {
   for (const { it, o } of shot._items || []) {
     o.visible = true;
+    if (o.userData.obj) animateObject(o.userData.obj, [...(it.acts || []), ...(it.wobble && !(it.acts || []).some((x) => /^tip/.test(x)) ? ["shake"] : [])],
+      k, t, shot.end - shot.start, (S3D.objs[it.obj] || {}).size);
+    for (const cp of o.userData.copies || []) {             // the copies show the same time / glow, standing still
+      const keep = cp.position.clone();
+      animateObject(cp, (it.acts || []).filter((a) => /^(time|glow|spinloop):/.test(a)), k, t, shot.end - shot.start, (S3D.objs[it.obj] || {}).size);
+      cp.position.copy(keep);
+    }
     if (it.to) { const u = ease(k); o.position.x = lerp(it.x || 0, it.to[0], u); o.position.z = lerp(it.z || 0, it.to[1], u); o.rotation.x = -(lerp(0, Math.hypot(it.to[0] - (it.x || 0), it.to[1] - (it.z || 0)), u)) / 0.28; }
-    if (it.wobble) o.rotation.z = Math.sin(t * 22) * 0.25;
+    if (it.wobble && !o.userData.obj) o.rotation.z = Math.sin(t * 22) * 0.25;
+    if (o.userData.obj) driveObject(o, it, k, t, shot.end - shot.start);
+    if ((it.acts || []).includes("place")) {       // brought down by a hand onto its spot in the first half of the shot
+      const u = clamp(k / 0.45, 0, 1), h = ((S3D.objs[it.obj] || {}).size || [0, 0.2, 0])[1];
+      o.position.y = (it.y || 0) + (1 - easeOut(u)) * Math.max(0.45, h * 3); o.rotation.z = (1 - u) * 0.5;
+    }
     if (o.userData.spark) { const u = it.burn ? lerp(it.burn[0], it.burn[1], k) : 0.3; const a = u * 22 * 1.2; o.userData.spark.position.set(Math.cos(a) * 0.22, 0.12 + u * 1.15, Math.sin(a) * 0.22); o.userData.spark.scale.setScalar(0.8 + Math.random() * 0.6); }
     if (o.userData.boom) { const u = clamp(k * 1.6, 0, 1); o.userData.boom.scale.setScalar(2 + u * 10); o.userData.boom.position.y = 1 + u * 4; o.userData.light.intensity = (1 - u) * 30; }
   }
+}
+
+/* vehicles and other big things on the move, along the z axis (the way their front faces):
+   "arrive" comes from far away and brakes to a stop at its spot, "brake" slides the last metres with sparks under
+   it, "pass" rushes by toward the camera; "steam" puffs smoke from its top, "sparks" throws sparks from its wheels */
+function driveObject(o, it, k, t, dur) {
+  const acts = it.acts || [], size = (S3D.objs[it.obj] || {}).size || [1, 1, 1];
+  o.position.z = vehicleZ(it, k);
+  const braking = acts.includes("arrive") ? k > 0.45 && k < 0.98 : acts.includes("brake") && k < 0.97;
+  const want = (name, make) => o.userData[name] || (o.userData[name] = make());
+  if (braking || acts.includes("sparks")) {
+    const sp = want("sparkFx", () => { const g = new THREE.Group();
+      for (const x of [-size[0] * 0.42, size[0] * 0.42]) { const e = emitter("embers", 260, { seed: 21 + x * 10, height: 0.5, spread: 0.06, size: 0.06, rate: 3.2, turb: 2.2, bright: 1.4 });
+        e.position.set(x, 0.12, size[2] * 0.4); g.add(e); }
+      const l = new THREE.PointLight(0xffa040, 3, 4, 2); l.position.set(0, 0.3, size[2] * 0.45); g.add(l); o.add(g); return g; });
+    sp.visible = true; sp.children[sp.children.length - 1].intensity = 2 + Math.random() * 2;
+  } else if (o.userData.sparkFx) o.userData.sparkFx.visible = false;
+  if (acts.includes("steam")) {
+    const st = want("steamFx", () => { const e = emitter("smoke", 220, { seed: 33, height: 3.2, spread: 0.18, size: 1.1, rate: 0.9, turb: 1.4, alpha: 0.75 });
+      e.position.set(0, size[1] * 0.98, size[2] * 0.3); o.add(e); return e; });
+    st.visible = true;
+  } else if (o.userData.steamFx) o.userData.steamFx.visible = false;
 }
 
 /* ---------- frames ---------- */
@@ -848,10 +980,67 @@ function talkLevel(who, t) {
 }
 
 /* a camera from the kind of shot (the planner names the kind, the engine places the camera around the actors) */
+/* the camera never starts inside one of the story's objects: pushed out in front of it */
 function viewCam(shot) {
+  const c = viewCamFor(shot);
+  if (shot.view === "item") return c;          // already placed at a safe distance from the object it looks at
+  for (const it of shot.items || []) {
+    const ob = it.kind === "obj" && S3D.objs[it.obj]; if (!ob) continue;
+    const [w, h, d] = ob.size, x = it.x || 0, z = it.z || 0, y0 = it.y || 0;
+    for (const key of ["p", "p2"]) {
+      const q = c[key]; if (!q) continue;
+      if (Math.abs(q[0] - x) < w / 2 + 0.5 && Math.abs(q[2] - z) < d / 2 + 0.5 && q[1] < y0 + h + 0.4) q[2] = z + d / 2 + Math.max(2.5, h * 1.5);
+    }
+  }
+  return c;
+}
+
+function viewCamFor(shot) {
   const acs = shot.actors || [];
+  const pics = (shot.items || []).filter((it) => it.kind === "obj" && S3D.objs[it.obj]);
+  if (shot.view === "item" && pics.length) {   // a close look at one object: it fills the portrait frame
+    const it = pics.find((q) => q.obj === shot.focus) || pics[0];
+    let [w, h, dep] = S3D.objs[it.obj].size; const tn = Math.tan(19 * D2R); let y0 = it.y || 0;
+    if (it.many > 1) {                       // a display: a few of the copies around the original fill the frame
+      const L = manyLayout([w, h], it.many);
+      if (L.small) { const r = Math.min(L.rows, 3); w = Math.min(L.cols, 3) * L.sx; h = (r - 1) * L.sy + h; }
+    }
+    const d = Math.max(h * 1.2 / (2 * tn), w * 1.2 / (2 * tn * S3D.camera.aspect), 0.22);
+    // a long thing (a train) is seen from its front end
+    const sd = (shot.idx % 2 ? -1 : 1) * 0.35 * d, x = it.x || 0, z = (it.z || 0) + Math.max(0, dep / 2 - Math.max(w, h) * 0.6);
+    return { p: [x + sd, y0 + h * 0.62, z + d * 1.1], p2: [x + sd * 0.5, y0 + h * 0.55, z + d * 0.9], l: [x, y0 + h * 0.5, z], fov: 38 };
+  }
+  const side0 = shot.idx % 2 ? -1 : 1;
+  const mover = pics.find((q) => (q.acts || []).some((a) => ["run", "arrive", "brake", "pass"].includes(a))) || null;
+  const sub = mover || pics.find((q) => q.obj === shot.focus) || pics[0] || null;
+  const subP = sub ? [sub.x || 0, sub.z || 0] : acs.length ? [acs[0].x || 0, acs[0].z || 0] : [0, -4];
+  if (shot.view === "track" && sub) {          // the camera travels beside the vehicle, looking at its side
+    const [w, h, d] = S3D.objs[sub.obj].size, y0 = sub.y || 0;
+    const rider = acs.find((a) => a.in === sub.obj);
+    const coach = sub.cars > 0 ? -(d / 2 + 0.7 + 4.5) : 0;
+    const zf = (sub.z || 0) + (rider || sub.cars > 0 ? coach : d * 0.15);
+    const onRail = ((S3D.sets[shot.set] || {}).def || {}).type === "rail";   // its telegraph poles stand on the left
+    const sx = (sub.x || 0) + (onRail ? 1 : side0) * (w / 2 + 3.4), y = y0 + Math.min(h * 0.5, 2.2);
+    return { p: [sx, y - 0.4, zf + 3.2], p2: [sx * 0.97, y - 0.2, zf + 1.6], l: [sub.x || 0, y, zf - 1.2], fov: 46, follow: mover };
+  }
+  if (shot.view === "rail") {                  // low on the ground, looking far down the line
+    const far = mover ? (mover.z || 0) + S3D.objs[mover.obj].size[2] / 2 + 7 : subP[1] + 13;
+    const fx = mover ? 0.45 : 0.55;
+    return { p: [fx, 0.6, far], p2: [fx, 0.62, far - 1.2], l: [0.15, 1.0, far - 30], fov: 36 };
+  }
+  if (shot.view === "aerial") {                // high up over the whole place
+    const [cx0, cz0] = subP;
+    return { p: [cx0 + side0 * 16, 19, cz0 + 20], p2: [cx0 + side0 * 12, 17, cz0 + 15], l: [cx0, 0.8, cz0 - 8], fov: 42, follow: mover };
+  }
+  if (shot.view === "action" && acs.length) {   // low and close on a person and what their hands do
+    const a = acs.find((q) => q.who === shot.focus) || acs[0];
+    const near = pics.slice().sort((p, q) => Math.abs((p.x || 0) - a.x) - Math.abs((q.x || 0) - a.x))[0];
+    const mx = near ? ((near.x || 0) + a.x) / 2 : a.x, mz = near ? ((near.z || 0) + a.z) / 2 : a.z;
+    return { p: [mx + side0 * 0.9, 1.0, mz + 3.3], p2: [mx + side0 * 0.7, 0.95, mz + 2.8], l: [mx, 0.8, mz], fov: 42 };
+  }
   const pick = acs.find((a) => a.who === shot.focus) || null;
   const pts = (pick ? [pick] : acs).map((a) => [a.to ? (a.x + a.to[0]) / 2 : (a.x || 0), a.to ? (a.z + a.to[1]) / 2 : (a.z || 0)]);
+  if (!pick && ["wide", "medium", "low"].includes(shot.view)) for (const it of pics) pts.push([it.x || 0, (it.z || 0) + Math.min(S3D.objs[it.obj].size[2] / 2, 3)]);
   const cx = pts.length ? pts.reduce((s, q) => s + q[0], 0) / pts.length : 0;
   const cz = pts.length ? pts.reduce((s, q) => s + q[1], 0) / pts.length : -2;
   const spread = pts.length > 1 ? Math.max(...pts.map((q) => q[0])) - Math.min(...pts.map((q) => q[0])) : 0;

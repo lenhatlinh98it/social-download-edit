@@ -14,7 +14,8 @@ function s3Opts() {
 
 function s3ShotHtml(sh, i) {
   const set = (s3.board.sets.find((x) => x.id === sh.set) || {});
-  const who = (sh.actors || []).map((a) => `${a.who} (${a.pose}, ${a.face})`).join(" · ") || "nobody";
+  const who = [...(sh.actors || []).map((a) => `${a.who} (${a.pose}, ${a.face})`),
+    ...(sh.items || []).map((it) => `object ${it.id}`)].join(" · ") || "nobody";
   return `<div class="st-scene s3-shot" data-i="${i}">
     <span class="fidx">${i + 1}</span>
     <input data-k="from" title="The shot starts on these words of the narration" value="${esc(sh.from)}">
@@ -24,8 +25,17 @@ function s3ShotHtml(sh, i) {
   </div>`;
 }
 
+function s3ItemHtml([id, it]) {
+  return `<div class="st-scene s3-item" data-id="${esc(id)}">
+    <span class="fidx" title="An object of the story: Gemini builds it in 3D">obj</span>
+    <b class="s3-item-id">${esc(id)}</b>
+    <textarea data-k="look" title="The object and its parts, in the state the story needs (Gemini builds it in 3D)">${esc(it.look)}</textarea>
+  </div>`;
+}
+
 function s3RenderShots() {
-  $("#s3Shots").innerHTML = s3.board && s3.board.shots.length ? s3.board.shots.map(s3ShotHtml).join("")
+  const items = Object.entries((s3.board && s3.board.items) || {});
+  $("#s3Shots").innerHTML = s3.board && s3.board.shots.length ? items.map(s3ItemHtml).join("") + s3.board.shots.map(s3ShotHtml).join("")
     : emptyHtml("No storyboard yet", "Write the narration above and press “Make the storyboard”. You can change where each shot starts, its place and its kind.");
 }
 
@@ -98,6 +108,10 @@ $("#s3Plan").addEventListener("click", async () => {
   s3Start("Gemini is making the storyboard…");
 });
 $("#s3Shots").addEventListener("change", (e) => { const row = e.target.closest(".s3-shot"); if (row) s3ReadShot(row); });
+$("#s3Shots").addEventListener("input", (e) => {
+  const row = e.target.closest(".s3-item");
+  if (row && s3.board.items[row.dataset.id]) s3.board.items[row.dataset.id].look = e.target.value.trim();
+});
 $("#s3Music").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-v]");
   if (b) { s3.music = b.dataset.v; s3Render(); s3Save(); }
