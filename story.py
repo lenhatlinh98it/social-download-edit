@@ -895,13 +895,18 @@ Rules:
 - "motionLevel": how much moves in the picture - "calm" (people sit, stand, talk, think; a still place),
   "normal" (some gestures, walking, things moving a little) or "action" (running, fighting, explosions, storms,
   crowds, anything fast).
-
+{cast_rule}
 Narration:
 {script}"""
 
 COUNTER_RULE = """- "hud": when the story counts days / steps / levels, a counter shown on the scene:
   {{"left": "DAY 14", "right": "LV.17", "bar": 0.17}} (bar = progress 0..1, never going down). null when the
   scene has no count (the hook, the ending).
+"""
+
+CAST_RULE = """- "cast": true when {name} is in the picture; false when the scene is about something else - the backstory,
+  the world, the news, history, other people, a place before {name} arrives. Then the "visual" never mentions {name}
+  and shows what the narration talks about (countries at war with their flags, crowds, maps, machines, events).
 """
 
 
@@ -932,7 +937,8 @@ def _clean_scenes(raw, script):
                        "title": str(s.get("title") or "").strip()[:60], "hud": hud,
                        "pop": str(s.get("pop") or "").strip()[:16],
                        "transition": "whip" if s.get("transition") == "whip" else "cut",
-                       "motionLevel": s.get("motionLevel") if s.get("motionLevel") in MOTION else ""})
+                       "motionLevel": s.get("motionLevel") if s.get("motionLevel") in MOTION else "",
+                       **({"noCast": True} if s.get("cast") is False else {})})
     # the narration must survive the split word for word, or the timing breaks: else fall back to sentences
     if _tokens(" ".join(s["text"] for s in scenes)) != _tokens(script):
         return None
@@ -958,9 +964,11 @@ def _plan_parts(script):
 
 
 def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=lambda _m: None, ratio="9:16",
-                _part=""):
+                _part="", cast_scenes=False):
     """(scenes, engine). Gemini first - every model on each key, then the next key; the local Ollama model only
-    when every key failed; plain sentences as a last resort. A long script is planned part by part."""
+    when every key failed; plain sentences as a last resort. A long script is planned part by part.
+    `cast_scenes`: the scenes without the main character (the backstory, the world, other people) come back with
+    "noCast" - they are drawn without the character sheet."""
     import urllib.error
     parts = [] if _part else _plan_parts(script)
     if len(parts) > 1:
@@ -970,7 +978,8 @@ def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=
             note = "" if k == 0 else (f"This is part {k + 1} of {len(parts)} of a longer story: the first scene is not "
                                       "a hook and no scene has a title" + ("" if k < len(parts) - 1 else
                                       ", except an optional call to action on the last scene") + ".\n")
-            got, engine = plan_scenes(text, character, gemini_keys, ollama_model, counter, log, ratio, note or "first")
+            got, engine = plan_scenes(text, character, gemini_keys, ollama_model, counter, log, ratio, note or "first",
+                                      cast_scenes)
             if k:
                 for s in got[:-1] if k == len(parts) - 1 else got:
                     s["title"] = ""
@@ -989,7 +998,8 @@ def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=
                 "nature, space, events, diagrams of ideas). People appear only when the narration is about them.")
         subject = "what is shown and where, striking and easy to understand at a glance"
     fmt, pace = FORMATS.get(ratio) or FORMATS["9:16"]
-    prompt = PLAN_PROMPT.format(format=fmt, pace=pace, part="" if _part == "first" else _part, cast=cast,
+    cast_rule = CAST_RULE.format(name=character.get("name") or "the hero") if character and cast_scenes else ""
+    prompt = PLAN_PROMPT.format(cast_rule=cast_rule, format=fmt, pace=pace, part="" if _part == "first" else _part, cast=cast,
                                 subject=subject, counter=COUNTER_RULE if counter else "", script=script.strip())
     keys = hashtags.key_list(gemini_keys)
     refused = set()

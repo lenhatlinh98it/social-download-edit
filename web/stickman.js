@@ -29,7 +29,11 @@ function skPaintedSceneHtml(s, i) {
   return `<div class="st-scene sk-scene" data-i="${i}">
     <span class="fidx">${i + 1}</span>
     <textarea data-k="text" title="Narration of this scene (read by the voice, word for word)">${esc(s.text)}</textarea>
-    <textarea data-k="visual" title="What Flow paints for this scene">${esc(s.visual || "")}</textarea>
+    <div class="st-extra">
+      <textarea data-k="visual" title="What Flow paints for this scene">${esc(s.visual || "")}</textarea>
+      <label class="ed-check" title="Flow paints this scene without the character sheet: the backstory, the world, other people">
+        <input type="checkbox" data-k="noCast"${s.noCast ? " checked" : ""}> No main character</label>
+    </div>
     <button class="icon-btn" data-a="del" title="Remove this scene">${ROW_ICONS.remove || "✕"}</button>
   </div>`;
 }
@@ -61,7 +65,8 @@ function skReadScene(row) {
   const s = sk.scenes[Number(row.dataset.i)];
   const v = (k) => row.querySelector(`[data-k="${k}"]`).value;
   if (sk.scenesKind === "painted") {
-    Object.assign(s, { text: v("text").trim(), visual: v("visual").trim() });
+    Object.assign(s, { text: v("text").trim(), visual: v("visual").trim(),
+      noCast: row.querySelector('[data-k="noCast"]').checked });
     return;
   }
   Object.assign(s, { text: v("text").trim(), scene: v("scene"), label: v("label").trim(), icon: v("icon"),

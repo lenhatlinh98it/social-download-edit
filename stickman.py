@@ -35,6 +35,44 @@ PAINT_STYLES = {
 
 def paint_character(looks):
     return f"a stick figure with a big round white head, small black dot eyes and thin black stick limbs; {looks}"
+
+
+YT_THUMB_PROMPT = """You design the YouTube thumbnail (16:9) of the animated video "{title}". It has to make people click.
+The pictures are numbered from 1: they are scenes of the video. Pick the one that shows the main character best.
+Then write the prompt for an image AI that gets that picture (and the character sheet) as its reference:
+- TEXT: 2-5 huge words in CAPITALS built on the title (keep its key words; for "30 Days After the Nuclear War":
+  "30 DAYS AFTER NUCLEAR WAR"), bold white letters with a thick black outline, one key word in red or yellow, stacked
+  on 2-3 lines on the left third, never over the face. Write the text in the prompt exactly, inside double quotes.
+- PICTURE: the main character big on the right (head and shoulders fill about half the frame), with an extreme
+  emotion (terrified, screaming, eyes wide, sweat), turned toward the danger; the most dramatic danger of the story
+  made huge behind them (for a nuclear war: a giant glowing mushroom cloud over a burning city); a dark background with
+  hot orange and red light, a bright rim light around the character, sparks and ash in the air, strong contrast,
+  one clear focal point, readable as a tiny image.
+- STYLE: the same art style as the reference picture: 2D hand-drawn cartoon, thick black outlines, painted
+  background, the stick figure with its big round white head. Only the text in quotes, no other letters.
+Answer with JSON only: {{"frame": 1, "text": "THE TEXT", "prompt": "..."}}
+
+What the video tells:
+{story}"""
+
+
+def youtube_thumbnail_plan(gemini_keys, title, story, frames, log):
+    """(index of the reference picture, thumbnail text, Flow prompt) for a long video's thumbnail, or None."""
+    import base64
+    import smartcut
+    parts = [{"type": "text", "text": YT_THUMB_PROMPT.format(title=title, story=(story or "")[:3000])}]
+    for k, f in enumerate(frames):
+        with open(f, "rb") as fh:
+            parts += [{"type": "text", "text": f"Picture {k + 1}"},
+                      {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
+    got = smartcut._gemini_json(gemini_keys, parts, log, "Thumbnail")
+    if not got or not str(got.get("prompt") or "").strip():
+        return None
+    try:
+        idx = min(max(int(got.get("frame") or 1), 1), len(frames)) - 1
+    except (TypeError, ValueError):
+        idx = 0
+    return idx, str(got.get("text") or "").strip(), str(got["prompt"]).strip()
 GROUND = 1420  # feet of the characters: the captions sit below
 AA = cv2.LINE_AA
 

@@ -2776,7 +2776,8 @@ class Api:
         local = smartcut.DEFAULT_LLM if smartcut and smartcut.DEFAULT_LLM in (smartcut.ollama_models() or []) else ""
         if opts["pictures"] == "painted":  # Flow paints the scenes: a picture description for each, 16:9
             _, char = self._story_character(opts["character"])
-            scenes, engine_name = story.plan_scenes(script, char, gemini_keys(), local, False, log, "16:9")
+            scenes, engine_name = story.plan_scenes(script, char, gemini_keys(), local, False, log, "16:9",
+                                                    cast_scenes=True)
             for sc in scenes:  # a long YouTube video: no TikTok hook card or burst words over the pictures
                 sc["title"], sc["pop"] = "", ""
         else:
@@ -2947,7 +2948,7 @@ class Api:
                                                     interpolation=cv2.INTER_AREA))
                 frames.append(small)
             progress("Thumbnail: Gemini looks at the pictures…", None)
-            plan = smartcut.thumbnail_plan(keys, title, project.get("narration", "")[:6000], frames, "", "16:9", log)
+            plan = stickman.youtube_thumbnail_plan(keys, title, project.get("narration", ""), frames, log)
             if not plan:
                 log("Thumbnail: no Gemini key answered")
                 return ""
@@ -3044,7 +3045,7 @@ class Api:
             self._story_stock(folder, scenes, old, pixabay_key(), lambda text, _v=None: progress(text, None), log, save)
         jobs = []
         for i, s in enumerate(scenes):
-            s["prompt"] = story.scene_prompt(s, char, style, ratio)
+            s["prompt"] = story.scene_prompt(s, None if s.get("noCast") else char, style, ratio)
             reuse = old_prompts.get(s["prompt"])
             if reuse and os.path.isfile(os.path.join(folder, reuse)):  # same picture asked as last time: keep it
                 s["original"] = reuse
@@ -3054,6 +3055,7 @@ class Api:
                 continue
             s["original"] = os.path.join("images", "original", f"{i + 1:03d}.jpg")
             jobs.append((s["prompt"], os.path.join(folder, s["original"])))
+        no_cast = {s["prompt"] for s in scenes if s.get("noCast")}  # drawn without the character sheet
         if sum(1 for s in scenes if s.get("stock")):
             log(f"Flow draws {len(jobs)} picture(s): {sum(1 for s in scenes if s.get('stock'))} scene(s) use stock "
                 "footage instead")
@@ -3089,11 +3091,18 @@ class Api:
                     if done[0]:
                         log(f"Continuing: {done[0]} of {total} pictures are already done")
                     progress(f"Pictures {done[0]}/{total}…", 0.15 + 0.55 * done[0] / total)
+                    def draw(js, agent):  # the scenes without the main character first: no sheet attached yet
+                        failed = []
+                        for group, group_refs in (([j for j in js if j[0] in no_cast], []),
+                                                  ([j for j in js if j[0] not in no_cast], refs)):
+                            if group:
+                                failed += s.flow_pictures(group, group_refs, project.get("flowProject"), ratio,
+                                                          hires=opts.get("hires", True), on_picture=picture,
+                                                          on_project=flow_project, agent=agent)[1]
+                        return failed
                     for attempt, wait in enumerate(self.UNUSUAL_WAITS + [None]):
                         try:
-                            _, failed = s.flow_pictures(jobs, refs, project.get("flowProject"), ratio,
-                                                        hires=opts.get("hires", True), on_picture=picture,
-                                                        on_project=flow_project, agent=bool(opts.get("flowAgent")))
+                            failed = draw(jobs, bool(opts.get("flowAgent")))
                             break
                         except labs.LabsError as ex:
                             # Flow lets pictures through again after a pause: wait, then go on with the pictures
@@ -3113,8 +3122,7 @@ class Api:
                             jobs = [j for j in jobs if not os.path.isfile(j[1])]
                     if failed:
                         log(f"{len(failed)} picture(s) failed - trying them once more")
-                        _, failed = s.flow_pictures(failed, refs, project["flowProject"], ratio, hires=opts.get("hires", True),
-                                                    on_picture=picture, on_project=flow_project)
+                        failed = draw(failed, False)
                     if failed:
                         raise RuntimeError(f"Flow could not draw {len(failed)} scene(s). Change their description and "
                                            "render again - the finished pictures are kept.")

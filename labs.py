@@ -621,6 +621,12 @@ class Session:
         url = self.flow_open(project_url)
         on_project(url)
         self.flow_settings(ratio)
+        if not refs and self.page.evaluate(self._BAR_REFS_JS):  # a reference left attached would be used too
+            self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            self._prompt_bar().wait_for(timeout=60000)
+            self.wait(1500)
+            if self.page.evaluate(self._BAR_REFS_JS):
+                self.log("Flow: a reference picture is still attached to the prompt - it may show in these pictures")
         if project_url and "/project/" in project_url:
             # continuing: pictures drawn last time but not saved yet (the run stopped mid-batch) are still there
             self.flow_wait_idle()
