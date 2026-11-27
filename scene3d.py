@@ -12,6 +12,7 @@ import editor
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 THREE_JS = os.path.join(HERE, "assets", "vendor", "three.min.js")
 RENDERER_JS = os.path.join(HERE, "assets", "s3d", "renderer.js")
+RIG_JS = os.path.join(HERE, "assets", "s3d", "rig.js")   # characters with joints, light, post, camera (loaded after)
 FPS = 30
 
 
@@ -36,6 +37,7 @@ def render_frames(chrome, spec, on_frame, duration, should_cancel=lambda: False,
             page.set_content(f'<body style="margin:0;background:#000"><canvas id="c" width="{W}" height="{H}"></canvas></body>')
             page.add_script_tag(path=THREE_JS)
             page.add_script_tag(path=RENDERER_JS)
+            page.add_script_tag(path=RIG_JS)
             page.evaluate("spec => s3dSetup(spec)", spec)
             grab = "t => { s3dFrame(t); return document.getElementById('c').toDataURL('image/jpeg', 0.93); }"
             for f in range(frames):
