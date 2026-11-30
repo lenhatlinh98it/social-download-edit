@@ -23,6 +23,7 @@ import douyin
 import editor
 import engine
 import facebook
+import gemini_web
 import hashtags
 import instagram
 import edition
@@ -201,6 +202,14 @@ def save_gemini_keys(keys):
     keys = hashtags.key_list(keys)
     save_setting("geminiApiKeys", keys)
     save_setting("geminiApiKey", keys[0] if keys else "")  # the first key, for builds that read the old setting
+
+
+def apply_gemini_web(settings=None):
+    """Tell gemini_web whether to ask the Gemini skills first, and in which Chrome Portable profile."""
+    settings = load_settings() if settings is None else settings
+    gw = settings.get("geminiWeb") or {}
+    gemini_web.configure(gw.get("on"), settings.get("ttChromeRoot") or "", gw.get("profile") or "",
+                         os.path.join(facebook.DATA_DIR, "story_shots"))
 
 
 def load_saved():
@@ -412,6 +421,7 @@ class Api:
         self._edit_cancel = threading.Event()
         self._notifier = None
         self._fonts = None
+        apply_gemini_web()
         self._research_lock = threading.Lock()
         self._research_cancel = threading.Event()
         self._research_running = False
@@ -1492,6 +1502,48 @@ class Api:
         keys = gemini_keys(settings)
         return {"hasKey": bool(keys), "keys": [hashtags.masked(k) for k in keys],
                 "prompt": settings.get("hashtagPrompt") or hashtags.DEFAULT_PROMPT}
+
+    def gemini_web_settings(self, on=None, profile=None):
+        """Read, or change when given, the Gemini skills setting: `on` asks the grabber-... skills on
+        gemini.google.com first, in the Chrome Portable `profile` (signed in to the Google account with the skills)."""
+        settings = load_settings()
+        gw = dict(settings.get("geminiWeb") or {})
+        if on is not None or profile is not None:
+            if on is not None:
+                gw["on"] = bool(on)
+            if profile is not None:
+                gw["profile"] = profile
+            save_setting("geminiWeb", gw)
+            settings = load_settings()
+            apply_gemini_web(settings)
+        root = settings.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"on": bool(gw.get("on")), "profile": gw.get("profile") or "", "profiles": profiles, "chromeRoot": bool(root),
+                "skills": list(gemini_web.SKILLS.values())}
+
+    def gemini_web_build(self):
+        """Make the grabber-... skills the chosen profile's Google account is missing: {"ok", "had", "made",
+        "missing"} or {"ok": False, "error"}."""
+        notes = []
+        try:
+            res = gemini_web.build_skills(notes.append)
+        except Exception as ex:  # noqa: BLE001 - no Chrome, not signed in, the page changed
+            return {"ok": False, "error": str(ex)[:300]}
+        return {"ok": not res["missing"], **res}
+
+    def gemini_web_test(self):
+        """Ask the hashtag skill once: {"ok", "answer" | "error"}."""
+        if not gemini_web.ready():
+            return {"ok": False, "error": "Turn Gemini skills on and choose the Chrome profile first."}
+        notes = []
+        answer = gemini_web.ask("hashtags", hashtags.DEFAULT_PROMPT.replace("{market}", "the United States")
+                                .replace("{title}", "Washing a very dirty car"), log=notes.append)
+        if answer:
+            return {"ok": True, "answer": answer}
+        return {"ok": False, "error": (notes[-1] if notes else "The skill did not answer.")}
 
     def pixabay_settings(self, key=None):
         """Read, or set when given ("" removes it), the Pixabay API key for Story video's stock footage."""
@@ -2625,6 +2677,25 @@ class Api:
         board = scene3d.plan(script, gemini_keys(), log)
         self._emit("s3Plan", board=board)
 
+    def s3d_package(self, text):
+        """A script package pasted or opened in the 2D-3D tab: the storyboard is used as written (no Gemini)."""
+        if not scene3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            return {"ok": True, "package": scene3d.load_package(text)}
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def s3d_open_package(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Script package (*.json;*.txt)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            with open(picked[0], encoding="utf-8-sig") as f:
+                return self.s3d_package(f.read())
+        except OSError as ex:
+            return {"ok": False, "error": str(ex)}
+
     def s3d_render(self, title, script, board, opts):
         if not scene3d:
             return {"ok": False, "error": "Not available in this edition."}
@@ -2690,6 +2761,8 @@ class Api:
         _, words = self._stick_words(voice, log)
         spec, duration = scene3d.timed_spec(board, words)
         log(f"{len(spec['shots'])} shots over {duration:.1f} s")
+        if board.get("manual"):   # a script package: the captions spelled as the script is written
+            words = scene3d.spell_words(words, script)
         ass = scene3d.write_captions(os.path.join(folder, "captions.ass"), words) if opts["captions"] else None
         dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
         root, _ = self._story_profile(opts)
@@ -2705,12 +2778,13 @@ class Api:
         before = (old.get("board") or {}).get("items") or {}
         for iid, it in (board.get("items") or {}).items():
             was = before.get(iid) or {}
-            if not it.get("code") and was.get("code") and was.get("look") == it["look"] and was.get("h") == it["h"]:
-                it["code"] = was["code"]
+            if not it.get("code") and was.get("code") and was.get("look") == it["look"] and was.get("h") == it["h"]                     and was.get("lib") == scene3d.LIB_VERSION:
+                it["code"], it["lib"] = was["code"], was["lib"]
         if any(not it.get("code") for it in (board.get("items") or {}).values()):
             progress("Building the story's objects in 3D…", 0.27)
             root, _ = self._story_profile(opts)
-            scene3d.build_objects(board, gemini_keys(), scene3d.chrome_exe(root), log)
+            scene3d.build_objects(board, gemini_keys(), scene3d.chrome_exe(root), log,
+                                  missing_path=os.path.join(self._s3d_root(), "missing-objects.json"))
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")

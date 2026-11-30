@@ -21,6 +21,8 @@ import tiktok
 FLOW_URL = "https://labs.google/fx/tools/flow"
 TTS_URL = "https://aistudio.google.com/generate-speech"
 MUSIC_URL = "https://www.flowmusic.app/"
+GEMINI_URL = "https://gemini.google.com/app"
+SKILLS_URL = "https://gemini.google.com/customize/skills"
 
 
 class LabsError(Exception):
@@ -830,6 +832,128 @@ class Session:
             raise
         except (PlaywrightError, PlaywrightTimeout) as ex:
             raise self.fail("Narrating in AI Studio", ex) from None
+
+    # ---------- Gemini on the web: one of the app's skills (grabber-...) answers a prompt ----------
+    _GENERATING_JS = """() => [...document.querySelectorAll('button mat-icon')].some(m => m.offsetParent &&
+        (m.getAttribute('fonticon') || m.textContent.trim()) === 'stop')"""
+    _PASTE_JS = """text => { const ed = document.querySelector('rich-textarea .ql-editor'); ed.focus();
+        const dt = new DataTransfer(); dt.setData('text/plain', text);
+        ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }"""
+    _ANSWER_JS = """() => { const r = [...document.querySelectorAll('model-response')].pop();
+        const m = r && r.querySelector('message-content'); if (!m) return null;
+        const code = [...m.querySelectorAll('code')].map(c => c.innerText).filter(t => t.trim());
+        return {text: m.innerText, code}; }"""
+
+    def gemini_skill(self, skill, prompt, images=(), timeout=300):
+        """Ask the Gemini skill `skill` (made on gemini.google.com, Customize > Skills) in a new chat: "@skill", the
+        prompt pasted in one piece (typing would send it at the first line break), `images` attached; returns the
+        answer's text (a JSON answer's code block when there is one)."""
+        p = self.page
+        try:
+            p.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=60000)
+            if "accounts.google.com" in p.url:
+                raise LabsError("This Chrome profile is not signed in to Google. Sign in to gemini.google.com in it once.")
+            box = p.locator("rich-textarea .ql-editor").first
+            box.wait_for(timeout=60000)
+            self.dismiss_intros()
+            box.click()
+            p.keyboard.type("@" + skill, delay=25)
+            pick = p.locator("button.at-mentions-v2-item").filter(
+                has=p.locator(".at-mentions-v2-item-title", has_text=re.compile(rf"^\s*{re.escape(skill)}\s*$")))
+            try:
+                pick.first.wait_for(timeout=15000)
+            except PlaywrightTimeout:
+                raise LabsError(f"Gemini has no skill “{skill}” in this Chrome profile's Google account "
+                                "(Customize > Skills).") from None
+            pick.first.click()
+            self.wait(500)
+            if images:  # the "+" menu's "Upload files" item opens the file chooser
+                p.locator("button:has(mat-icon[fonticon=plus])").first.click()
+                item = p.locator(".cdk-overlay-pane gem-menu-item:has(mat-icon[fonticon=attach_file])").first
+                item.wait_for(timeout=15000)
+                with p.expect_file_chooser(timeout=15000) as chooser:
+                    item.click()
+                chooser.value.set_files(list(images))
+                # wait until every picture shows (loaded) in the prompt box
+                end = time.time() + 120
+                while time.time() < end:
+                    self.check()
+                    n = p.evaluate("() => [...document.querySelectorAll('img.gem-attachment-style-img')]"
+                                   ".filter(i => i.complete && i.naturalWidth > 0).length")
+                    if n >= len(images):
+                        break
+                    self.wait(500)
+                else:
+                    raise LabsError(f"Gemini did not take the {len(images)} pictures in 120 s")
+                self.wait(1500)
+            p.evaluate(self._PASTE_JS, prompt)
+            self.wait(400)
+            before = p.locator("model-response").count()
+            p.keyboard.press("Enter")
+            end = time.time() + timeout
+            while p.locator("model-response").count() <= before and time.time() < end:  # the answer starts
+                self.wait(500)
+            last, still = None, 0
+            while time.time() < end:  # done: not generating any more and the text has stopped changing
+                self.wait(700)
+                got = p.evaluate(self._ANSWER_JS)
+                text = (got or {}).get("text") or ""
+                if p.evaluate(self._GENERATING_JS) or not text.strip():
+                    still = 0
+                    continue
+                still = still + 1 if text == last else 0
+                last = text
+                if still >= 2:
+                    code = [c for c in got.get("code") or [] if c.strip()]
+                    return code[-1] if code else text
+            raise LabsError(f"Gemini's skill {skill} did not finish answering in {timeout} s")
+        except LabsError:
+            raise
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail(f"Asking Gemini ({skill})", ex) from None
+
+    def gemini_skill_names(self):
+        """The names of the skills this account has (Customize > Skills); the list updates a few seconds after a
+        skill is saved."""
+        p = self.page
+        try:
+            p.goto(SKILLS_URL, wait_until="domcontentloaded", timeout=60000)
+            if "accounts.google.com" in p.url:
+                raise LabsError("This Chrome profile is not signed in to Google. Sign in to gemini.google.com in it once.")
+            p.locator("button:has(mat-icon[fonticon=arrow_drop_down])").first.wait_for(timeout=60000)
+            self.wait(2500)
+            return [t.strip() for t in p.locator("span.title-text").all_inner_texts()]
+        except LabsError:
+            raise
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Reading Gemini's skills", ex) from None
+
+    def gemini_make_skill(self, name, description, instructions):
+        """Make a skill by hand (Create > by hand: name, description, instructions, save)."""
+        p = self.page
+        try:
+            p.goto(SKILLS_URL, wait_until="domcontentloaded", timeout=60000)
+            p.locator("button:has(mat-icon[fonticon=arrow_drop_down])").first.click(timeout=60000)
+            p.locator(".cdk-overlay-pane button:has(mat-icon[fonticon=edit])").first.click(timeout=15000)
+            title = p.locator("input.editor-title-input").first
+            title.wait_for(timeout=30000)
+            title.fill(name)
+            p.locator("div.description-text[contenteditable]").first.fill(description)
+            p.locator("div.content-editable[contenteditable]").first.fill(instructions)
+            self.wait(800)
+            save = p.locator(".save-button button").first
+            # the first click right after typing may only leave the field: click until the save request goes out
+            for _ in range(3):
+                try:
+                    with p.expect_response(lambda r: "batchexecute" in r.url and r.request.method == "POST",
+                                           timeout=6000):
+                        save.click()
+                    break
+                except PlaywrightTimeout:
+                    continue
+            self.wait(4000)
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail(f"Making the Gemini skill {name}", ex) from None
 
     # ---------- Flow Music: background track ----------
     def music(self, description, dst):

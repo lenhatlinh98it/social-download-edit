@@ -54,22 +54,32 @@ def plan_broll(scenes, gemini_keys, log=lambda _m: None):
     lines = "\n".join(f"{i + 1}: {s.get('text', '').strip()} | {s.get('visual', '').strip()[:160]}"
                       for i, s in enumerate(scenes))
     prompt = BROLL_PROMPT.format(scenes=lines)
+
+    def picks(raw):
+        out = {}
+        for b in raw.get("broll") or []:
+            n = int(b.get("scene") or 0)
+            qs = [re.sub(r"[\s|]+", " ", str(q)).strip()[:60] for q in (b.get("queries") or [b.get("query")]) if q]
+            if 2 <= n <= len(scenes) and qs:
+                out[n - 1] = " | ".join(dict.fromkeys(q for q in qs if q))
+        limit = int(len(scenes) * SHARE + 0.5)
+        if len(out) > limit:  # keep picks spread over the video
+            keys = sorted(out)
+            keep = {keys[round(k * (len(keys) - 1) / max(limit - 1, 1))] for k in range(limit)} if limit else set()
+            out = {k: v for k, v in out.items() if k in keep}
+        log(f"Stock footage: {len(out)} of {len(scenes)} scenes")
+        return out
+    import gemini_web
+    text = gemini_web.ask("stock-broll", prompt, log=log)
+    if text:
+        try:
+            return picks(story._json_from(text))
+        except Exception as ex:  # noqa: BLE001 - not JSON: the API keys
+            log(f"Stock footage plan: the Gemini skill's answer could not be read ({type(ex).__name__})")
     for i, key, model, _ in hashtags.attempts(hashtags.key_list(gemini_keys)):
         try:
-            raw = story._json_from(list(hashtags._texts(hashtags._ask(key, model, prompt, False)))[-1])
-            out = {}
-            for b in raw.get("broll") or []:
-                n = int(b.get("scene") or 0)
-                qs = [re.sub(r"[\s|]+", " ", str(q)).strip()[:60] for q in (b.get("queries") or [b.get("query")]) if q]
-                if 2 <= n <= len(scenes) and qs:
-                    out[n - 1] = " | ".join(dict.fromkeys(q for q in qs if q))
+            out = picks(story._json_from(list(hashtags._texts(hashtags._ask(key, model, prompt, False)))[-1]))
             hashtags.worked(i)
-            limit = int(len(scenes) * SHARE + 0.5)
-            if len(out) > limit:  # keep picks spread over the video
-                keys = sorted(out)
-                keep = {keys[round(k * (len(keys) - 1) / max(limit - 1, 1))] for k in range(limit)} if limit else set()
-                out = {k: v for k, v in out.items() if k in keep}
-            log(f"Stock footage: {len(out)} of {len(scenes)} scenes")
             return out
         except Exception as ex:  # noqa: BLE001 - busy, out of requests, bad JSON: next key / model
             log(f"Stock footage plan: Gemini {model} failed ({type(ex).__name__})")

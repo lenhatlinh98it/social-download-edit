@@ -273,6 +273,9 @@ function repairObject(root) {
 
 const HANDS = ["hour", "minute", "second"];
 
+// a lighter (k > 0) or darker (k < 0) shade of a colour, for the library's scripts
+function shadeHex(c, k) { return shade(kitColor(c) || "#888888", k); }
+
 /* build every object once from its script; returns {id: {proto, size: [w, h, d]}} (failures are left out) */
 function buildObjects(defs) {
   const out = {}, errors = {};
@@ -355,13 +358,22 @@ function animateObject(o, acts, k, t, dur, size) {
     m.position.fromArray(b.p); m.rotation.set(b.r[0], b.r[1], b.r[2]);
     if (m.userData.shell) m.visible = true;
   });
+  o.traverse((m) => {                                      // a glow from another shot does not stay on
+    if (!m.material || !m.material.emissive) return;
+    if (m.material.userData.em0 === undefined) m.material.userData.em0 = m.material.emissiveIntensity;
+    else m.material.emissiveIntensity = m.material.userData.em0;
+  });
   for (const act of acts || []) {
     const [kind, name] = String(act).split(":");
     if (kind === "open") { o.traverse((m) => { if (m.userData.shell) m.visible = false; }); continue; }
-    if (kind === "time") {                                  // the hands sweep from 12 to the time, clockwise
-      const [hh, mm] = String(act).split(":").slice(1).map(Number), u = easeOut(clamp(local / 0.9, 0, 1));
-      const turn = { hour: ((hh % 12) + mm / 60) / 12, minute: mm / 60 };
-      for (const nm of ["hour", "minute"]) for (const part of partsNamed(o, nm)) part.rotation.z -= turn[nm] * Math.PI * 2 * u;
+    if (kind === "time" || kind === "hold") {               // the hands sweep clockwise to the time ("hold": already there)
+      const [to, from] = String(act).slice(kind.length + 1).split("<");   // "time:8:20<10:10" starts from 10:10
+      const turns = (s) => { const [hh, mm] = (s || "12:00").split(":").map(Number); return { hour: ((hh % 12) + mm / 60) / 12, minute: mm / 60 }; };
+      const A = turns(from), B = turns(to), u = kind === "hold" ? 1 : easeOut(clamp(local / 0.9, 0, 1));
+      for (const nm of ["hour", "minute"]) {
+        let d = B[nm] - A[nm]; if (nm === "minute" && d < 0) d += 1;          // the minute hand only goes forward
+        for (const part of partsNamed(o, nm)) part.rotation.z -= (A[nm] + d * u) * Math.PI * 2;
+      }
       continue;
     }
     if (kind === "shake") {                                 // rocked on its base: a damped wobble that keeps being pushed
@@ -379,6 +391,10 @@ function animateObject(o, acts, k, t, dur, size) {
       if (kind === "spin") part.rotation[ax] += easeOut(clamp(local / Math.max(dur, 0.1), 0, 1)) * Math.PI * 2;
       if (kind === "spinloop") part.rotation[ax] += t * 4;
       if (kind === "press") part.position.z -= Math.max(0, Math.sin(local * 12)) * 0.025;
+      if (kind === "slideopen" || kind === "slideclose" || kind === "slid") {   // sliding doors move out to their side
+        const bx = part.userData.base.p[0], u = kind === "slid" ? 1 : easeOut(clamp((local - 0.2) / 0.9, 0, 1));
+        part.position.x += (bx < 0 ? -1 : 1) * Math.max(Math.abs(bx), 0.2) * 1.9 * (kind === "slideclose" ? 1 - u : u);
+      }
       if (kind === "glow") part.traverse((m) => { if (m.material && m.material.emissive) m.material.emissiveIntensity = 0.6 + 0.6 * Math.abs(Math.sin(t * 8)); });
       if (kind === "swing") part.rotation.z += Math.sin(t * 9) * 0.18;
       if (kind === "drop" || kind === "toss" || kind === "bounce") {

@@ -285,6 +285,18 @@
               <button class="btn primary sm" id="ttPromptSave">Save prompt</button></span></div>
           </details>
         </div>
+        <div class="saved-head">
+          <h2>Gemini skills</h2>
+          <span class="muted">Ask the grabber-… skills on gemini.google.com first, in a Chrome profile signed in to the Google account that has them
+            (Customize → Skills). The Gemini API keys above are used when a skill does not answer.</span>
+        </div>
+        <div class="tt-bar glass tt-tags">
+          <label class="gw-on"><input type="checkbox" id="gwOn"> Use Gemini skills first</label>
+          <select id="gwProfile" title="The Chrome profile signed in to the Google account with the skills"></select>
+          <button class="btn ghost sm" id="gwBuild" title="Make the grabber-… skills this profile's Google account does not have yet">Build skills</button>
+          <button class="btn ghost sm" id="gwTest" title="Ask the hashtag skill once">Test</button>
+          <span class="muted" id="gwStatus"></span>
+        </div>
         <div class="saved-head owner-only">
           <h2>Stock footage</h2>
           <span class="muted">Story video puts real footage from Pixabay (free, commercial use) between the pictures. The key is free:
@@ -980,6 +992,11 @@
               <div class="ed-actions st-plan-row">
                 <span class="muted st-hint">2D cartoon people in 3D places, the camera always moving. Gemini makes the storyboard: the people, the places and every shot (it starts on the words in “From”).</span>
                 <button class="btn primary sm" id="s3Plan">Make the storyboard</button>
+              </div>
+              <div class="ed-actions st-plan-row">
+                <textarea id="s3Pkg" rows="2" spellcheck="false" placeholder="…or paste a script package (JSON: script, voice, music, places, objects and every shot) — no Gemini needed"></textarea>
+                <button class="btn ghost sm" id="s3PkgUse">Use package</button>
+                <button class="btn ghost sm" id="s3PkgOpen">Open file…</button>
               </div>
               <div class="file-list" id="s3Shots"></div>
             </div>

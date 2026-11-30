@@ -308,6 +308,9 @@ input:focus { border-color: rgba(139,92,246,.7); box-shadow: 0 0 0 4px rgba(139,
 .tt-root { flex: 1; min-width: 0; }
 .tt-tags { flex-wrap: wrap; }
 .tt-tags #ttGeminiKey { flex: 1; min-width: 200px; }
+.gw-on { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#gwProfile { min-width: 180px; }
+#gwStatus { flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-keys { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
 .tt-keys:empty { display: none; }
 .tt-key { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 999px;
@@ -784,6 +787,7 @@ input[type="range"] { margin: 0; min-width: 0; }
 .st-plan-row { justify-content: space-between; align-items: center; }
 .st-plan-row .btn.sm { width: auto; flex: none; }
 .st-hint { font-size: 11.5px; line-height: 1.4; }
+#s3Pkg { flex: 1; min-width: 0; resize: vertical; font-size: 11.5px; }
 .stq { display: flex; flex-direction: column; gap: 8px; }
 .stq-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .stq-top .ed-title { margin: 0; }

@@ -1001,6 +1001,16 @@ def plan_scenes(script, character, gemini_keys, ollama_model, counter=True, log=
     cast_rule = CAST_RULE.format(name=character.get("name") or "the hero") if character and cast_scenes else ""
     prompt = PLAN_PROMPT.format(cast_rule=cast_rule, format=fmt, pace=pace, part="" if _part == "first" else _part, cast=cast,
                                 subject=subject, counter=COUNTER_RULE if counter else "", script=script.strip())
+    import gemini_web
+    text = gemini_web.ask("story-scenes", prompt, log=log)
+    if text:
+        try:
+            scenes = _clean_scenes(_json_from(text), script)
+        except Exception:  # noqa: BLE001 - not JSON: the API keys
+            scenes = None
+        if scenes:
+            return scenes, "Gemini skill"
+        log("The Gemini skill changed the narration - trying the API keys")
     keys = hashtags.key_list(gemini_keys)
     refused = set()
     for i, key, model, _ in hashtags.attempts(keys):

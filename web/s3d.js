@@ -16,6 +16,11 @@ function s3ShotHtml(sh, i) {
   const set = (s3.board.sets.find((x) => x.id === sh.set) || {});
   const who = [...(sh.actors || []).map((a) => `${a.who} (${a.pose}, ${a.face})`),
     ...(sh.items || []).map((it) => `object ${it.id}`)].join(" · ") || "nobody";
+  if (s3.board.manual) return `<div class="st-scene s3-shot s3-manual" data-i="${i}">
+    <span class="fidx">${i + 1}</span>
+    <input data-k="from" title="The shot starts on these words of the narration" value="${esc(sh.from)}">
+    <span class="muted s3-who" title="Hand-made shot: its camera and staging come from the package">${esc(sh.set)} · ${esc(who)}${sh.talk ? ` · ${esc(sh.talk)} talks` : ""}</span>
+  </div>`;
   return `<div class="st-scene s3-shot" data-i="${i}">
     <span class="fidx">${i + 1}</span>
     <input data-k="from" title="The shot starts on these words of the narration" value="${esc(sh.from)}">
@@ -42,6 +47,7 @@ function s3RenderShots() {
 function s3ReadShot(row) {
   const sh = s3.board.shots[Number(row.dataset.i)];
   const v = (k) => row.querySelector(`[data-k="${k}"]`).value;
+  if (s3.board.manual) { sh.from = v("from").trim(); return; }
   Object.assign(sh, { from: v("from").trim(), set: v("set"), view: v("view") });
 }
 
@@ -51,6 +57,8 @@ function s3Render() {
   $("#s3Cancel").classList.toggle("hidden", !s3.running);
   $("#s3Start").disabled = busy || !(s3.board && s3.board.shots.length);
   $("#s3Plan").disabled = busy;
+  $("#s3PkgUse").disabled = busy;
+  $("#s3PkgOpen").disabled = busy;
   $$("#s3Music button").forEach((b) => b.classList.toggle("on", b.dataset.v === s3.music));
   $("#s3MusicPrompt").hidden = s3.music !== "flow";
   $("#s3MusicPick").hidden = s3.music !== "file";
@@ -107,6 +115,23 @@ $("#s3Plan").addEventListener("click", async () => {
   s3.running = true;
   s3Start("Gemini is making the storyboard…");
 });
+function s3UsePackage(res) {
+  if (!res.ok) return res.cancelled || toast("error", "Can't read the script package", res.error);
+  const p = res.package;
+  $("#s3Title").value = p.title;
+  $("#s3Script").value = p.script;
+  if (p.voice) $("#s3Voice").value = p.voice;
+  if (p.voiceStyle) $("#s3VoiceStyle").value = p.voiceStyle;
+  if (p.musicPrompt) $("#s3MusicPrompt").value = p.musicPrompt;
+  $("#s3Pkg").value = "";
+  s3.board = p.board;
+  s3RenderShots();
+  s3Render();
+  s3Save();
+  $("#s3Status").textContent = `Script package: ${p.board.shots.length} hand-made shots — render when ready`;
+}
+$("#s3PkgUse").addEventListener("click", async () => s3UsePackage(await api.s3d_package($("#s3Pkg").value)));
+$("#s3PkgOpen").addEventListener("click", async () => s3UsePackage(await api.s3d_open_package()));
 $("#s3Shots").addEventListener("change", (e) => { const row = e.target.closest(".s3-shot"); if (row) s3ReadShot(row); });
 $("#s3Shots").addEventListener("input", (e) => {
   const row = e.target.closest(".s3-item");

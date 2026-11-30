@@ -35,7 +35,7 @@ function canvasTex(w, h, draw, repeat) {
   if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
   return t;
 }
-const OUT = "#1c1a19";   // the ink of every outline
+const OUT = "#27182a";   // the ink of every outline: a deep purple-black (style.json characters.ink)
 
 /* ---------- painted surfaces ---------- */
 function planks(g, w, h, color, horizontal, seed) {
@@ -484,7 +484,7 @@ const SETS = { western: westernStreet, saloon, office, room, street: modernStree
 
 /* ---------- characters: 2D, drawn every frame on their own canvas ---------- */
 const CW = 768, CH = 1536, BODY_H = 2.5;   // the plane's height: the head's middle sits about 1.5 m up
-const SKIN = "#f7efdd", SKIN_SH = "#e2cfa9";
+const SKIN = "#f8efeb", SKIN_SH = "#e4d2cc";   // near white, the scene's lights tint it (style.json characters.skin)
 
 function makeActor(id, look) {
   const cv = document.createElement("canvas"); cv.width = CW; cv.height = CH;
@@ -518,11 +518,25 @@ function drawFire(g, cx, top, bottom, t, wide) {
   }
 }
 
-/* face kinds: bored, smug, shock, scared, dizzy, tongue, happy, angry, sad, squint */
+/* face kinds: bored, smug, shock, scared, dizzy, tongue, happy, angry, sad, squint, zombie */
 function drawFace(a, g, cx, hy, R, st) {
   const L = a.look, face = st.face || "bored", blink = st.blink;
   const ex = R * 0.34, ey = hy - R * 0.02;
   g.lineCap = "round";
+  if (face === "zombie") {
+    for (const s of [-1, 1]) {
+      const x = cx + s * ex, rr = s < 0 ? 24 : 31, jx = Math.sin(st.t * 3 + s) * 3;
+      g.beginPath(); g.arc(x, ey + (s < 0 ? 4 : 0), rr, 0, 7); fillInk(g, "#f4f1d8", 7);
+      g.beginPath(); g.arc(x + jx + s * 6, ey + (s < 0 ? 10 : -8), 5, 0, 7); g.fillStyle = "#9a9a80"; g.fill();
+      g.beginPath(); g.moveTo(x - 26, ey - rr - 10 + s * 6); g.lineTo(x + 24, ey - rr - 14 - s * 6); ink(g, 9);
+    }
+    const my = hy + R * 0.44, open = 0.55 + Math.max(st.mouth || 0, 0.25 + 0.2 * Math.sin(st.t * 5));
+    g.beginPath(); g.moveTo(cx - 34, my - 6); g.lineTo(cx + 30, my - 14); g.lineTo(cx + 26, my + 18 * open); g.lineTo(cx - 30, my + 22 * open); g.closePath(); fillInk(g, "#3d1418", 7);
+    g.fillStyle = "#efe8c8"; for (let k = 0; k < 4; k++) g.fillRect(cx - 26 + k * 14, my - 9 - k * 1.6, 9, 10);
+    g.beginPath(); g.moveTo(cx - R * 0.55, hy - R * 0.62); g.lineTo(cx - R * 0.05, hy - R * 0.4); ink(g, 5);
+    for (let k = 0; k < 4; k++) { const t2 = (k + 0.5) / 4, sx = cx - R * 0.55 + R * 0.5 * t2, sy = hy - R * 0.62 + R * 0.22 * t2; g.beginPath(); g.moveTo(sx - 5, sy - 12); g.lineTo(sx + 5, sy + 12); ink(g, 4); }
+    return;
+  }
   const eye = (s) => {
     const x = cx + s * ex;
     if (face === "dizzy") { g.beginPath(); for (let k = 0; k < 26; k++) { const a2 = k * 0.6, rr = k * 1.3; g.lineTo(x + Math.cos(a2) * rr, ey + Math.sin(a2) * rr); } ink(g, 6); return; }
@@ -539,7 +553,7 @@ function drawFace(a, g, cx, hy, R, st) {
     // the samples' eyes: a black dot under a heavy, straight upper lid
     g.beginPath(); g.ellipse(x + (st.look || 0) * 8, ey + 6, 13, 17, 0, 0, 7); g.fillStyle = OUT; g.fill();
     const lid = face === "squint" ? 0.75 : face === "smug" ? (s > 0 ? 0.62 : 0.4) : face === "angry" ? 0.55 : 0.45;
-    g.fillStyle = SKIN; g.fillRect(x - 30, ey - 34, 60, 34 * lid * 1.7);
+    g.fillStyle = L.skin || SKIN; g.fillRect(x - 30, ey - 34, 60, 34 * lid * 1.7);
     g.beginPath(); const ly = ey - 34 + 34 * lid * 1.7; const tilt = face === "sad" ? -s * 6 : face === "angry" ? s * 6 : 0;
     g.moveTo(x - 26, ly + tilt); g.lineTo(x + 26, ly - tilt); ink(g, 9);
   };
@@ -770,6 +784,9 @@ function drawOverlay(shot, t) {
 /* ---------- setup ---------- */
 function s3dSetup(spec) {
   S3D.spec = spec;
+  // a story's own code: its places (SETS.name = function (def, p) {...}), props and per-frame touches (S3D.onFrame)
+  S3D.onFrame = null;
+  if (spec.extra) (new Function(spec.extra))();
   const W = spec.width || 1080, H = spec.height || 1920;
   const canvas = document.getElementById("c"); canvas.width = W; canvas.height = H;
   const r = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
@@ -789,8 +806,8 @@ function s3dSetup(spec) {
     (SETS[def.type] || westernStreet)(def, group);
     for (const pr of def.props || []) if (PROPS[pr.kind]) PROPS[pr.kind](group, pr.x || 0, pr.z || 0, pr.s);
     scene.add(group);
-    const interior = ["saloon", "office", "room", "shop", "hall", "cab"].includes(def.type);
-    const tk = def.type === "camp" || def.type === "wall" ? "moonlit" : def.type === "tent" || def.type === "gate" ? "tentnight" : def.type === "space" ? "space" : def.type === "spaceship" || def.type === "control" ? "ship" : def.type === "diagram" ? "day_in" : interior ? (def.time === "night" || def.type === "saloon" ? "inside" : "day_in") : (def.time === "day" ? "noon" : def.time);
+    const interior = !!def.inside || ["saloon", "office", "room", "shop", "hall", "cab", "elevator"].includes(def.type);   // a story's own room says inside: true
+    const tk = TIMES[def.light] ? def.light : def.type === "camp" || def.type === "wall" ? "moonlit" : def.type === "tent" || def.type === "gate" ? "tentnight" : def.type === "space" ? "space" : def.type === "spaceship" || def.type === "control" ? "ship" : def.type === "diagram" ? "day_in" : interior ? (def.time === "night" || def.type === "saloon" ? "inside" : "day_in") : (def.time === "day" ? "noon" : def.time);
     S3D.sets[def.id || ("set" + i)] = { def, group, origin, time: TIMES[tk] || TIMES.noon };
   });
   for (const [id, look] of Object.entries(spec.cast || {})) { const a = makeActor(id, look); scene.add(a.mesh); a.mesh.visible = false; S3D.actors[id] = a; }
@@ -813,6 +830,69 @@ function s3dSetup(spec) {
     sh.idx = i;
     const set = S3D.sets[sh.set] || Object.values(S3D.sets)[0];
     sh._items = (sh.items || []).map((it) => { const o = makeItem(it); o.visible = false; set.group.add(o); return { it, o }; });
+  });
+  // a clock keeps the time it was set to: later shots hold it, and the next setting turns on from it
+  const clock = {};
+  for (const sh of S3D.shots) for (const { it } of sh._items || []) {
+    const set = (it.acts || []).find((a) => /^time:/.test(a));
+    if (set) { if (clock[it.obj]) it.acts = it.acts.map((a) => (a === set ? `${set}<${clock[it.obj]}` : a)); clock[it.obj] = set.slice(5); }
+    else if (clock[it.obj]) it.acts = [...(it.acts || []), "hold:" + clock[it.obj]];
+  }
+  // the world goes on between shots in one place: people and things of the shots before stay where they were (in
+  // the references nobody pops out of the picture while the camera glides on)
+  let run = [];
+  S3D.shots.forEach((sh, i) => {
+    if (i && S3D.shots[i - 1].set !== sh.set) run = [];
+    const here = sh.actors || [], objs = new Set((sh._items || []).map((q) => q.it.obj));
+    const taken = (x, z) => here.some((a) => Math.abs((a.to ? a.to[0] : a.x || 0) - x) < 0.7 && Math.abs((a.to ? a.to[1] : a.z || 0) - z) < 0.7);
+    sh._keepActors = []; sh._keepItems = [];
+    const seenA = new Set(here.map((a) => a.who)), seenO = new Set(objs);
+    for (const a of spec.manual ? [] : here) {   // someone already here in this place walks over from where they were
+      if (a.in) continue;
+      for (let j = run.length - 1; j >= 0; j--) {
+        const was = (run[j].actors || []).find((b) => b.who === a.who && !b.in);
+        if (!was) continue;
+        // they keep their spot (the storyboard puts everyone near x 0 in every shot, so people would swap places);
+        // only a planned walk ("to") moves them
+        const fx = was.to ? was.to[0] : was.x || 0, fz = was.to ? was.to[1] : was.z || 0;
+        if (a.to) { a.to = [a.to[0] + fx - (a.x || 0), a.to[1] + fz - (a.z || 0)]; }
+        a.x = fx; a.z = fz;
+        if (a.at && Math.hypot(a.at[0] - fx, a.at[1] - fz) > 0.2) { a.from = [fx, fz]; a.x = a.at[0]; a.z = a.at[1]; }   // walks over to the thing they use
+        if (was.pose === a.pose) a.stillPosed = true;          // still crouched / still at the lever: no fresh start
+        break;
+      }
+    }
+    for (let j = run.length - 1; j >= 0; j--) {
+      for (const a of run[j].actors || []) {
+        if (seenA.has(a.who) || a.in) continue;
+        seenA.add(a.who);
+        const x = a.to ? a.to[0] : a.x || 0, z = a.to ? a.to[1] : a.z || 0;
+        if (!taken(x, z)) sh._keepActors.push({ who: a.who, x, z, y: a.y, pose: ["fall", "sleep", "sit"].includes(a.pose) ? a.pose : "stand", face: a.face, mute: true });
+      }
+      for (const q of run[j]._items || []) {       // only big things stay (a machine, a desk): small ones would clutter
+        const big = ((S3D.objs[q.it.obj] || {}).size || [0, 0, 0])[1] >= 1.2;
+        if (seenO.has(q.it.obj) || !big || q.it.hold || (q.it.acts || []).some((x) => ["arrive", "pass", "run", "brake"].includes(x))) continue;
+        seenO.add(q.it.obj); sh._keepItems.push(q);
+      }
+    }
+    // and people and things a later shot in this place shows are already there (nobody pops in either), except
+    // what arrives in the story: a thing put down, dropped or thrown, a vehicle coming in
+    for (let k = i + 1; k < S3D.shots.length && S3D.shots[k].set === sh.set; k++) {
+      for (const a of S3D.shots[k].actors || []) {
+        if (seenA.has(a.who) || a.in) continue;
+        seenA.add(a.who);
+        if (a.enter || a.late) continue;     // someone who comes in later / new to the story is not there yet
+        const x = a.from ? a.from[0] : a.x || 0, z = a.from ? a.from[1] : a.z || 0;
+        if (!taken(x, z)) sh._keepActors.push({ who: a.who, x, z, y: a.y, pose: "stand", face: a.face, mute: true });
+      }
+      // things of the shots after are not put in early: each shows up in its own shot
+    }
+    // a thing in someone's hand is there only with them
+    const present = (who) => here.some((a) => a.who === who) || sh._keepActors.some((a) => a.who === who);
+    sh._keepItems = sh._keepItems.filter((q) => !q.it.hold || present(q.it.hold));
+    if (sh.view === "item") sh._keepActors = [];   // a close look at a thing: nobody stands in front of it
+    if (spec.manual) { sh._keepActors = []; sh._keepItems = []; }   // a hand-made shot has exactly who and what it lists
+    run.push(sh);
   });
   S3D.talk = spec.talk || [];
   return true;
@@ -936,7 +1016,7 @@ function updateItems(shot, k, t) {
       k, t, shot.end - shot.start, (S3D.objs[it.obj] || {}).size);
     for (const cp of o.userData.copies || []) {             // the copies show the same time / glow, standing still
       const keep = cp.position.clone();
-      animateObject(cp, (it.acts || []).filter((a) => /^(time|glow|spinloop):/.test(a)), k, t, shot.end - shot.start, (S3D.objs[it.obj] || {}).size);
+      animateObject(cp, (it.acts || []).filter((a) => /^(time|hold|glow|spinloop):/.test(a)), k, t, shot.end - shot.start, (S3D.objs[it.obj] || {}).size);
       cp.position.copy(keep);
     }
     if (it.to) { const u = ease(k); o.position.x = lerp(it.x || 0, it.to[0], u); o.position.z = lerp(it.z || 0, it.to[1], u); o.rotation.x = -(lerp(0, Math.hypot(it.to[0] - (it.x || 0), it.to[1] - (it.z || 0)), u)) / 0.28; }
@@ -981,8 +1061,24 @@ function talkLevel(who, t) {
 
 /* a camera from the kind of shot (the planner names the kind, the engine places the camera around the actors) */
 /* the camera never starts inside one of the story's objects: pushed out in front of it */
+// the references' camera travels about 2.5x farther per second than the views above (0.0096 against 0.0037 frame
+// widths a frame, both measured by tools/style): the move from p to p2 is stretched
+const CAM_TRAVEL = 2.2, CAM_TRAVEL_ITEM = 1.3;
+
 function viewCam(shot) {
   const c = viewCamFor(shot);
+  if (c.p2 && !c.follow) {
+    const f = shot.view === "item" ? CAM_TRAVEL_ITEM : CAM_TRAVEL;
+    c.p2 = c.p.map((v, i) => v + (c.p2[i] - v) * f);
+  }
+  // in the elevator the camera is either in the lobby, looking in through the doors, or inside the cab (never in
+  // the wall between them)
+  if (((S3D.sets[shot.set] || {}).def || {}).type === "elevator") for (const key of ["p", "p2"]) {
+    const q = c[key]; if (!q) continue;
+    if (q[2] > 1.15 && q[2] < 1.8) q[2] = ["close", "action", "hands", "item"].includes(shot.view) ? 1.15 : 1.8;
+    if (shot.view === "wide") { q[2] = Math.max(q[2], key === "p" ? 7.6 : 6.8); q[1] = 1.7; }   // the doorway in the lobby wall
+    if (q[2] <= 1.15) q[0] = clamp(q[0], -1.3, 1.3);
+  }
   if (shot.view === "item") return c;          // already placed at a safe distance from the object it looks at
   for (const it of shot.items || []) {
     const ob = it.kind === "obj" && S3D.objs[it.obj]; if (!ob) continue;
@@ -1010,7 +1106,7 @@ function viewCamFor(shot) {
     const sd = (shot.idx % 2 ? -1 : 1) * 0.35 * d, x = it.x || 0, z = (it.z || 0) + Math.max(0, dep / 2 - Math.max(w, h) * 0.6);
     return { p: [x + sd, y0 + h * 0.62, z + d * 1.1], p2: [x + sd * 0.5, y0 + h * 0.55, z + d * 0.9], l: [x, y0 + h * 0.5, z], fov: 38 };
   }
-  const side0 = shot.idx % 2 ? -1 : 1;
+  const side0 = shot.camSide || (shot.idx % 2 ? -1 : 1);
   const mover = pics.find((q) => (q.acts || []).some((a) => ["run", "arrive", "brake", "pass"].includes(a))) || null;
   const sub = mover || pics.find((q) => q.obj === shot.focus) || pics[0] || null;
   const subP = sub ? [sub.x || 0, sub.z || 0] : acs.length ? [acs[0].x || 0, acs[0].z || 0] : [0, -4];
@@ -1032,11 +1128,16 @@ function viewCamFor(shot) {
     const [cx0, cz0] = subP;
     return { p: [cx0 + side0 * 16, 19, cz0 + 20], p2: [cx0 + side0 * 12, 17, cz0 + 15], l: [cx0, 0.8, cz0 - 8], fov: 42, follow: mover };
   }
-  if (shot.view === "action" && acs.length) {   // low and close on a person and what their hands do
+  // low and close on a person and what their hands do; with nothing in their hands it is a plain shot of them
+  // (an angle on two people side by side puts one head over the other)
+  if (shot.view === "action" && acs.length && !pics.length) shot = Object.assign({}, shot, { view: "medium" });
+  if (shot.view === "action" && acs.length) {
     const a = acs.find((q) => q.who === shot.focus) || acs[0];
     const near = pics.slice().sort((p, q) => Math.abs((p.x || 0) - a.x) - Math.abs((q.x || 0) - a.x))[0];
     const mx = near ? ((near.x || 0) + a.x) / 2 : a.x, mz = near ? ((near.z || 0) + a.z) / 2 : a.z;
-    return { p: [mx + side0 * 0.9, 1.0, mz + 3.3], p2: [mx + side0 * 0.7, 0.95, mz + 2.8], l: [mx, 0.8, mz], fov: 42 };
+    // the hands and the thing at its height (a button on a wall is up at the hand, a bomb on the ground is low)
+    const ly = near ? clamp((near.y || 0) + S3D.objs[near.obj].size[1] * 0.5, 0.8, 1.5) : 0.8;
+    return { p: [mx + side0 * 0.9, ly + 0.2, mz + 3.3], p2: [mx + side0 * 0.7, ly + 0.15, mz + 2.8], l: [mx, ly, mz], fov: 42 };
   }
   const pick = acs.find((a) => a.who === shot.focus) || null;
   const pts = (pick ? [pick] : acs).map((a) => [a.to ? (a.x + a.to[0]) / 2 : (a.x || 0), a.to ? (a.z + a.to[1]) / 2 : (a.z || 0)]);
@@ -1047,15 +1148,17 @@ function viewCamFor(shot) {
   const side = (shot.side || 0.35) * (shot.idx % 2 ? -1 : 1);
   const fit = (d) => Math.max(d, spread * 1.9 + 1.2);   // everyone in the narrow portrait frame
   switch (shot.view) {
-    case "wide": return { p: [cx + side * 2, 1.7, cz + fit(6)], p2: [cx + side * 1.6, 1.65, cz + fit(5.2)], l: [cx, 1.2, cz], fov: 40 };
-    case "close": return { p: [cx + side, 1.62, cz + 2.0], p2: [cx + side * 0.8, 1.6, cz + 1.7], l: [cx, 1.55, cz], fov: 38 };
-    case "low": return { p: [cx + side * 1.6, 0.7, cz + fit(2.8)], p2: [cx + side * 1.2, 0.75, cz + fit(2.4)], l: [cx, 1.55, cz], fov: 42 };
+    // the heads (centre ~1.33 m up) sit in the upper third of the frame, as in the references (25-45% of the frame's
+    // height): the middle stays free for the captions
+    case "wide": return { p: [cx + side * 2, 1.7, cz + fit(6)], p2: [cx + side * 1.6, 1.65, cz + fit(5.2)], l: [cx, 0.95, cz], fov: 40 };
+    case "close": return { p: [cx + side, 1.45, cz + 2.6], p2: [cx + side * 0.8, 1.44, cz + 2.3], l: [cx, 1.05, cz], fov: 38 };   // head to waist
+    case "low": return { p: [cx + side * 1.6, 0.7, cz + fit(2.8)], p2: [cx + side * 1.2, 0.75, cz + fit(2.4)], l: [cx, 1.2, cz], fov: 42 };
     case "ground": return { p: [cx + 0.2, 0.45, cz + 2.4], p2: [cx, 0.42, cz + 2.0], l: [cx - 0.9, 0.35, cz], fov: 42 };
     case "hands": return { p: [cx + side, 1.0, cz + 1.5], p2: [cx + side * 0.6, 1.02, cz + 1.25], l: [cx, 0.95, cz], fov: 40 };
     case "zoom": return { p: [cx + 0.2, 1.5, cz + 14], l: [cx, 1.5, cz], fov: 40, fov2: 12, ease: "out", focus: 14 };
     case "over": return { p: [cx + 1.6, 1.4, cz + 6], l: [cx, 1.3, cz - 8], fov: 38 };
     case "empty": return { p: [side * 2, 1.7, 3], p2: [side, 1.8, 1.5], l: [0, 1.8, -4], fov: 42 };
-    default: return { p: [cx + side * 1.2, 1.6, cz + fit(3.2)], p2: [cx + side, 1.58, cz + fit(2.7)], l: [cx, 1.4, cz], fov: 38 };   // medium
+    default: return { p: [cx + side * 1.2, 1.45, cz + fit(3.2)], p2: [cx + side, 1.44, cz + fit(2.7)], l: [cx, 0.98, cz], fov: 38 };   // medium
   }
 }
 

@@ -263,6 +263,79 @@ SETS.cab = function (def, p) {
   const lamp = new THREE.PointLight(0xffe0a0, 1.6, 8, 1.6); lamp.position.set(0, 2.9, 0.6); p.add(lamp);
 };
 
+/* inside an elevator cab: brushed steel side walls, a wood-panelled back wall with a handrail and a mirror strip,
+   a glowing ceiling, a dark rubber floor, the button panel on the right wall; open toward the camera (+z) */
+SETS.elevator = function (def, p) {
+  // the cab: 3.1 m wide (x -1.55..1.55), from its back wall (z -2.3) to its doors (z 1.35), 3 m high; the camera
+  // looks in from the lobby through the open doors, or stands inside for close shots
+  const brushed = (c) => canvasTex(256, 256, (g, w, h) => { g.fillStyle = c; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 2) { g.fillStyle = `rgba(255,255,255,${0.03 + ((y * 37) % 11) / 260})`; g.fillRect(0, y, w, 1); }
+    g.strokeStyle = shade(c, -0.25); g.lineWidth = 3; g.strokeRect(2, 2, w - 4, h - 4); }, [2, 1]);
+  const steelM = (c) => LM({ map: brushed(c), metalness: 0.75, roughness: 0.32, side: THREE.DoubleSide });
+  const plane = (w, h, x, y, z, rx, ry, m, shadow) => { const o = mesh(new THREE.PlaneGeometry(w, h), m, x, y, z, p, shadow); o.rotation.set(rx, ry, 0); return o; };
+  // floor: dark rubber in the cab, polished stone in the lobby
+  plane(3.1, 3.7, 0, 0.002, -0.47, -Math.PI / 2, 0, LM({ map: canvasTex(256, 256, (g, w, h) => { g.fillStyle = "#2e3034"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#3a3d42"; for (let y = 8; y < h; y += 16) for (let x = 8; x < w; x += 16) { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); } }, [6, 7]) }), false).receiveShadow = true;
+  plane(16, 12, 0, 0.0, 7.35, -Math.PI / 2, 0, LM({ roughness: 0.25, metalness: 0.1, map: canvasTex(512, 512, (g, w, h) => {
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { g.fillStyle = (x + y) % 2 ? "#e9e4da" : "#d9d3c7"; g.fillRect(x * 128, y * 128, 128, 128);
+      g.strokeStyle = "rgba(140,130,115,0.35)"; g.lineWidth = 2; for (let v = 0; v < 3; v++) { g.beginPath(); g.moveTo(x * 128 + v * 40, y * 128); g.quadraticCurveTo(x * 128 + 64, y * 128 + 60 + v * 9, x * 128 + 128, y * 128 + 30 + v * 30); g.stroke(); }
+      g.strokeStyle = "#bfb8aa"; g.lineWidth = 3; g.strokeRect(x * 128, y * 128, 128, 128); } }, [8, 6]) }), false).receiveShadow = true;
+  // the cab's walls: steel sides, a wood back with a mirror and a handrail, a ceiling of light panels
+  for (const sd of [-1, 1]) plane(3.65, 3.0, sd * 1.55, 1.5, -0.47, 0, -sd * Math.PI / 2, steelM("#b9bec6"), true);
+  plane(3.1, 3.0, 0, 1.5, -2.3, 0, 0, LM({ map: canvasTex(256, 256, (g, w, h) => planks(g, w, h, def.wall || "#a9824f", false, 4)) }), true);
+  for (const x of [-1.03, 0, 1.03]) box(0.04, 2.98, 0.03, "#c4c8ce", x * 1.0 + (x ? 0 : 0), 1.5, -2.28, p);   // steel strips between wood panels
+  box(3.1, 0.12, 0.04, "#c4c8ce", 0, 0.06, -2.28, p);                                    // kick plate
+  const rail = mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.9, 12), LM({ color: col("#e3e6ea"), metalness: 0.9, roughness: 0.2 }), 0, 0.95, -2.2, p); rail.rotation.z = Math.PI / 2;
+  for (const sd of [-1, 1]) { const r2 = mesh(new THREE.CylinderGeometry(0.025, 0.025, 3.2, 12), LM({ color: col("#e3e6ea"), metalness: 0.9, roughness: 0.2 }), sd * 1.48, 0.95, -0.6, p); r2.rotation.x = Math.PI / 2; }
+  const ceil = plane(3.1, 3.7, 0, 3.0, -0.47, Math.PI / 2, 0, LM({ color: col("#d9dde2") }), false);
+  for (const z of [-1.5, -0.2]) { const panel = mesh(new THREE.PlaneGeometry(2.2, 0.9), new THREE.MeshBasicMaterial({ color: 0xe9e2cf }), 0, 2.99, z, p, false); panel.rotation.x = Math.PI / 2; }
+  const lamp = new THREE.PointLight(0xfff0d0, 2.4, 8, 1.3); lamp.position.set(0, 2.7, -0.9); p.add(lamp);
+  // the operating panel on the right wall: floor buttons, the yellow "close" button
+  const pnl = box(0.04, 0.8, 0.32, "#c4c8ce", 1.52, 1.35, -0.6, p);
+  pnl.material = LM({ color: col("#c4c8ce"), metalness: 0.75, roughness: 0.28 });
+  for (let i = 0; i < 8; i++) { const b = mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.02, 18), LM({ color: col("#eef1f4"), emissive: col("#556070"), emissiveIntensity: 0.2 }), 1.49, 1.6 - Math.floor(i / 2) * 0.09, -0.66 + (i % 2) * 0.12, p); b.rotation.z = Math.PI / 2; }
+  const cb = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.02, 18), LM({ color: col("#f2c14e"), emissive: col("#8a5010"), emissiveIntensity: 0.6 }), 1.49, 1.15, -0.6, p); cb.rotation.z = Math.PI / 2;
+
+  // the front: the lobby wall (both faces) around a 2 m doorway, a steel frame, the floor display, the call button
+  const lobbyWall = LM({ map: canvasTex(256, 256, (g, w, h) => { g.fillStyle = def.lobby || "#e4dccd"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "rgba(120,105,85,0.25)"; g.lineWidth = 2; g.strokeRect(1, 1, w - 2, h - 2); g.fillStyle = "rgba(255,255,255,0.08)"; g.fillRect(6, 6, w - 12, 50); }, [3, 2]) });
+  for (const sd of [-1, 1]) {
+    box(5, 4.4, 0.12, "#e4dccd", sd * 3.5, 2.2, 1.42, p).material = lobbyWall;
+    box(0.14, 2.4, 0.18, "#c4c8ce", sd * 1.07, 1.2, 1.46, p).material = LM({ map: brushed("#c4c8ce"), metalness: 0.8, roughness: 0.28 });
+  }
+  box(2.0, 2.1, 0.12, "#e4dccd", 0, 3.35, 1.42, p).material = lobbyWall;
+  box(2.28, 0.14, 0.18, "#c4c8ce", 0, 2.37, 1.46, p).material = LM({ map: brushed("#c4c8ce"), metalness: 0.8, roughness: 0.28 });
+  box(2.0, 0.03, 0.14, "#8e9096", 0, 0.015, 1.36, p);                                  // the sill
+  box(0.7, 0.26, 0.05, "#1d1f24", 0, 2.7, 1.5, p);
+  mesh(new THREE.PlaneGeometry(0.62, 0.2), new THREE.MeshBasicMaterial({ map: canvasTex(256, 96, (g, w, h) => { g.fillStyle = "#120c04"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#ffb84a"; g.font = "bold 64px Arial Black, Arial"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText((def.signs && def.signs[0]) || "▲ 3", w / 2, h / 2 + 3); }) }), 0, 2.7, 1.53, p, false);
+  box(0.16, 0.34, 0.03, "#c4c8ce", 1.45, 1.15, 1.5, p).material = LM({ map: brushed("#c4c8ce"), metalness: 0.8, roughness: 0.28 });
+  for (const [y, c, e] of [[1.22, "#f2c14e", 0.6], [1.08, "#eef1f4", 0.1]]) {
+    const b = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.02, 18), LM({ color: col(c), emissive: col(c), emissiveIntensity: e }), 1.45, y, 1.52, p); b.rotation.x = Math.PI / 2;
+  }
+  // lobby things: a plant and a bench on the sides, warm light from above
+  for (const sd of [-1, 1]) {
+    cyl(0.22, 0.17, 0.45, "#5b4636", sd * 2.4, 0.225, 2.2, p);
+    for (let i = 0; i < 7; i++) { const lf = mesh(new THREE.SphereGeometry(0.22, 12, 8), LM({ color: col(i % 2 ? "#3f7f4a" : "#2f6b3c") }), sd * 2.4 + Math.sin(i * 2.1) * 0.15, 0.7 + i * 0.1, 2.2 + Math.cos(i * 2.1) * 0.12, p); lf.scale.set(0.8, 1.3, 0.8); }
+  }
+  const lobbyLight = new THREE.PointLight(0xfff2dc, 1.6, 12, 1.4); lobbyLight.position.set(0, 3.4, 4); p.add(lobbyLight);
+  // the doors: two brushed panels that slide behind the lobby wall (rig.js updateDoors moves them)
+  const doorM = LM({ map: brushed("#aeb4bc"), metalness: 0.8, roughness: 0.3 });
+  const door = (x) => { const d = box(1.02, 2.3, 0.04, "#aeb4bc", x, 1.15, 1.32, p); d.material = doorM; return d; };
+  p.userData.doors = { L: door(-1.45), R: door(1.45), closedX: [-0.5, 0.5], openX: [-1.45, 1.45] };
+};
+
+/* a hall: the baggage belt only in an airport (a sign about baggage, gates, arrivals, departures, or no sign) */
+const hallBase = SETS.hall;
+SETS.hall = function (def, p) {
+  const sign = (def.signs && def.signs[0]) || def.sign || "";
+  const airport = !sign || /BAGGAGE|GATE|ARRIV|DEPART|AIRPORT|CHECK.?IN|TERMINAL/i.test(sign);
+  hallBase(Object.assign({}, def, { sign: sign || undefined }), p);
+  if (airport) return;
+  const drop = []; p.children.forEach((m) => { if (m.position && Math.abs(m.position.z + 2.4) < 0.01 && m.position.y < 1.2) drop.push(m); });
+  for (const m of drop) p.remove(m);                        // the belt and the bags on it
+};
+
 /* an explainer studio: a blue grid floor and a blue grid wall */
 SETS.diagram = function (def, p) {
   const grid = (rep) => canvasTex(512, 512, (g, w, h) => { g.fillStyle = "#1d4f9c"; g.fillRect(0, 0, w, h); g.strokeStyle = "rgba(190,225,255,0.55)"; g.lineWidth = 3;
@@ -280,6 +353,10 @@ SETS.western = function (def, p) {
 /* ---------- characters with joints ---------- */
 const U = 2.5 / 1024;          // metres per drawing unit (the old one-piece figure was 1024 units for 2.5 m)
 const PX = 1.6;                // canvas pixels per drawing unit
+// leg lengths (units): the whole figure 3.2 heads tall with long legs, as measured by hand on 24 full-standing
+// reference figures (style.json's automatic 3.0 counts cropped and angled figures too; 152 + 165 legs measured
+// 3.44 heads, 110 + 120 measured 3.31)
+const THIGH = 102, SHIN = 108;
 const PARTS = {                // drawing size and the joint (pivot) inside it, in units
   head: [400, 520, 200, 470], torso: [340, 420, 170, 300], upper: [70, 120, 35, 16], lower: [440, 440, 220, 26],
   thigh: [70, 175, 35, 12], shin: [180, 205, 90, 12], aura: [600, 900, 300, 880],
@@ -377,6 +454,16 @@ function drawTorsoPart(a) {
   if (L.scarf) { g.fillStyle = L.scarf; g.fillRect(cx - rx, top, rx * 2, 26); }
   if (L.fringe) { g.strokeStyle = "#f4efe2"; g.lineWidth = 4; for (let x = cx - rx * 0.7; x < cx + rx * 0.7; x += 12) { g.beginPath(); g.moveTo(x, top + 64); g.lineTo(x, top + 80); g.stroke(); } }
   if (!L.robe && !L.armor) { g.fillStyle = "#3a2414"; g.fillRect(cx - rx, top + h * 0.7, rx * 2, 18); g.beginPath(); g.ellipse(cx, top + h * 0.7 + 9, 16, 12, 0, 0, 7); fillInk(g, "#d9b65a", 4); }
+  if (L.torn) {
+    g.fillStyle = "rgba(60,40,30,0.28)"; for (const [u, v, r0] of [[-0.4, 0.3, 26], [0.35, 0.55, 34], [-0.1, 0.8, 22]]) { g.beginPath(); g.arc(cx + u * rx, top + v * h, r0, 0, 7); g.fill(); }
+    const rr = rnd(a.seed + 7);
+    for (const [u, v, w0] of [[0.32, 0.2, 34], [-0.42, 0.6, 30]]) {     // ragged rips, the skin showing through
+      const hx = cx + u * rx, hy2 = top + v * h; g.beginPath();
+      for (let k = 0; k < 14; k++) { const an = k / 14 * Math.PI * 2, r0 = w0 * (0.55 + rr() * 0.6); g.lineTo(hx + Math.cos(an) * r0 * 0.7, hy2 + Math.sin(an) * r0 * 1.2); }
+      g.closePath(); g.fillStyle = shade(L.skin || SKIN, -0.25); g.fill(); g.lineWidth = 3; g.strokeStyle = OUT; g.stroke();
+    }
+    g.fillStyle = OUT; for (let x = cx - rx; x < cx + rx; x += 22) { g.beginPath(); g.moveTo(x, bottom - 2); g.lineTo(x + 11, bottom - 26); g.lineTo(x + 22, bottom - 2); g.fill(); }
+  }
   if (L.badge) { g.beginPath(); g.arc(cx - rx * 0.4, top + 70, 13, 0, 7); fillInk(g, "#ffd34d", 4); g.fillStyle = "#2f5fa7"; g.fillRect(cx + rx * 0.15, top + 60, 26, 18); }
   // light from the upper left, shade on the right and low
   const sh = g.createLinearGradient(cx - rx, 0, cx + rx, 0); sh.addColorStop(0, "rgba(255,255,255,0.16)"); sh.addColorStop(0.45, "rgba(255,255,255,0)"); sh.addColorStop(1, "rgba(0,0,0,0.28)");
@@ -393,9 +480,12 @@ function drawHeadPart(a, st) {
   clearPart(P);
   const cx = P.px, R = L.head || 100, hy = P.py - R - 30;
   g.beginPath(); g.arc(cx, hy, R, 0, 7);
-  const grd = g.createRadialGradient(cx - R * 0.35, hy - R * 0.4, R * 0.2, cx, hy, R * 1.05); grd.addColorStop(0, SKIN); grd.addColorStop(1, SKIN_SH);
-  g.fillStyle = grd; g.fill(); ink(g, 11);
-  g.beginPath(); g.arc(cx, hy + 3, R, 0.2 * Math.PI, 0.8 * Math.PI); ink(g, 16);
+  const grd = g.createRadialGradient(cx - R * 0.35, hy - R * 0.4, R * 0.2, cx, hy, R * 1.05); grd.addColorStop(0, L.skin || SKIN); grd.addColorStop(1, L.skin ? shade(L.skin, -0.14) : SKIN_SH);
+  // the ink is thinnest on top, thicker at the sides and thickest under the chin (style.json outline_top / side /
+  // chin: 0.033, 0.048, 0.059 of the head's width)
+  g.fillStyle = grd; g.fill(); ink(g, 7);
+  g.beginPath(); g.arc(cx, hy + 1, R + 1, -0.12 * Math.PI, 1.12 * Math.PI); ink(g, 9.5);
+  g.beginPath(); g.arc(cx, hy + 1.5, R + 1, 0.3 * Math.PI, 0.7 * Math.PI); ink(g, 10.5);
   drawFace(a, g, cx, hy, R, st);
   if (L.goatee) { g.beginPath(); g.moveTo(cx - 12, hy + R * 0.62); g.lineTo(cx + 12, hy + R * 0.62); g.lineTo(cx, hy + R * 0.95); g.closePath(); g.fillStyle = OUT; g.fill(); }
   if (L.hair && !L.hat) {
@@ -404,6 +494,12 @@ function drawHeadPart(a, st) {
   }
   if (L.headset) { g.beginPath(); g.arc(cx, hy, R * 1.08, Math.PI * 1.05, Math.PI * 1.95); ink(g, 9); g.beginPath(); g.roundRect(cx + R * 0.94, hy - 20, 26, 46, 8); fillInk(g, "#2a2f38", 5); }
   drawHat(g, L.hat, cx, hy, R, L.hatColor);
+  if (L.shrooms) for (const [dx, h, r0] of [[-0.42, 0.42, 0.3], [0.05, 0.62, 0.4], [0.5, 0.36, 0.26]]) {   // fungus growing out of the head
+    const x = cx + dx * R, base = hy - Math.sqrt(Math.max(1 - dx * dx, 0)) * R + 6, top = base - h * R;
+    g.beginPath(); g.roundRect(x - r0 * R * 0.22, top, r0 * R * 0.44, base - top, 6); fillInk(g, "#eadcb4", 5);
+    g.beginPath(); g.ellipse(x, top, r0 * R, r0 * R * 0.62, 0, Math.PI, 0); g.closePath(); fillInk(g, L.shrooms, 6);
+    g.fillStyle = "#f6e6c0"; for (const k of [-0.45, 0.1, 0.5]) { g.beginPath(); g.arc(x + k * r0 * R, top - r0 * R * 0.3, r0 * R * 0.12, 0, 7); g.fill(); }
+  }
   // the neck: a short stub joining the head to the shoulders
   P.tex.needsUpdate = true;
 }
@@ -437,11 +533,11 @@ function drawLower(a, P, item) {
   P.tex.needsUpdate = true;
 }
 
-function drawThigh(a, P) { clearPart(P); inkLimb(P.g, P.px, P.py, P.px, P.py + 152, 11); P.tex.needsUpdate = true; }
+function drawThigh(a, P) { clearPart(P); inkLimb(P.g, P.px, P.py, P.px, P.py + THIGH, 11); P.tex.needsUpdate = true; }
 
 function drawShin(a, P, side) {
   clearPart(P);
-  const g = P.g, x = P.px, y0 = P.py, fy = P.py + 165;
+  const g = P.g, x = P.px, y0 = P.py, fy = P.py + SHIN;
   inkLimb(g, x, y0, x, fy - 10, 11);
   g.beginPath(); g.ellipse(x + side * 12, fy - 6, 24, 11, 0, 0, 7); g.fillStyle = LIMB; g.fill();
   P.tex.needsUpdate = true;
@@ -452,7 +548,7 @@ function makeActor(id, look) {
   const a = { id, look: L, seed: (id.charCodeAt(0) * 131 + id.length * 977) % 1000, parts: {}, pose: null, shotIdx: -1 };
   const root = new THREE.Group();       // at the feet, turned to the camera
   const body = new THREE.Group(); root.add(body);   // falls / crouches
-  const hips = new THREE.Group(); hips.position.y = 326 * U; body.add(hips);
+  const hips = new THREE.Group(); hips.position.y = (THIGH + SHIN + 9) * U; body.add(hips);
   const torsoG = new THREE.Group(); hips.add(torsoG);
   const P = a.parts;
   P.torso = buildPart("torso"); torsoG.add(P.torso.m);
@@ -468,7 +564,7 @@ function makeActor(id, look) {
   const leg = (side) => {
     const hp = new THREE.Group(); hp.position.set(side * 34 * fat * U, 4 * U, -0.006); hips.add(hp);
     const th = buildPart("thigh"); hp.add(th.m);
-    const kn = new THREE.Group(); kn.position.y = -152 * U; hp.add(kn);
+    const kn = new THREE.Group(); kn.position.y = -THIGH * U; hp.add(kn);
     const sn = buildPart("shin"); kn.add(sn.m);
     return { hp, kn, th, sn };
   };
@@ -499,22 +595,55 @@ const POSES = {
   swing: { sh: [30, 38], el: [20, 6], hip: [14, 14], kn: [0, 0], lean: 10, drop: 0.05, item: [null, "sword"] },
   hammer: { sh: [168, 172], el: [18, 14], hip: [8, 8], kn: [0, 0], lean: -6, item: [null, "hammer"] },
   draw: { sh: [14, 18], el: [10, 38], hip: [14, 14], kn: [0, 0], lean: 6, drop: 0.07 },
-  crouch: { sh: [35, 35], el: [60, 60], hip: [22, 22], kn: [0, 0], lean: 14, drop: 0.2 },
+  crouch: { sh: [35, 35], el: [60, 60], hip: [22, 22], kn: [0, 0], lean: 14, drop: 0.12 },
   fall: { sh: [140, 40], el: [20, 10], hip: [18, 30], kn: [0, 0], lay: 88 },
   sleep: { sh: [20, 10], el: [40, 10], hip: [6, 10], kn: [0, 0], lay: 90 },
   cheer: { sh: [150, 150], el: [20, 20], hip: [8, 8], kn: [0, 0] },
-  sit: { sh: [14, 14], el: [40, 40], hip: [42, 42], kn: [42, 42], drop: 0.36 },
+  sit: { sh: [14, 14], el: [40, 40], hip: [42, 42], kn: [42, 42], drop: 0.21 },
   // with an object beside them (on their right; the engine mirrors them when it stands on the left)
   push: { sh: [-50, 82], el: [10, 12], hip: [10, 4], kn: [0, 0], lean: 12 },
   hug: { sh: [-62, 70], el: [40, 46], hip: [6, 4], kn: [0, 0], lean: 16, head: -10 },
   press: { sh: [7, 74], el: [5, 26], hip: [3, 3], kn: [0, 0], lean: 5, head: -4 },
   // acting out the story
-  place: { sh: [28, 18], el: [40, 8], hip: [48, 36], kn: [64, 56], lean: 26, drop: 0.5, head: -16 },   // crouched, the hand on the ground
+  place: { sh: [28, 18], el: [40, 8], hip: [48, 36], kn: [64, 56], lean: 26, drop: 0.3, head: -16 },   // crouched, the hand on the ground
   lever: { sh: [7, 64], el: [5, 58], hip: [6, 3], kn: [0, 0], lean: 8, head: -3 },
   wave: { sh: [7, 150], el: [5, 20], hip: [3, 3], kn: [0, 0], head: 4 },
   lean: { sh: [10, 118], el: [10, 34], hip: [4, 4], kn: [0, 0], lean: 20, head: 10 },
   peer: { sh: [7, 152], el: [5, 128], hip: [4, 4], kn: [0, 0], lean: 4, head: 6 },
+  hold: { sh: [7, 14], el: [5, 82], hip: [3, 3], kn: [0, 0] },   // a cup / a key held up in front, at the chest
+  shamble: { sh: [78, 92], el: [14, 8], hip: [6, 10], kn: [0, 0], lean: 12, head: -12 },   // a zombie's arms reaching out
+  run: { sh: [-38, 52], el: [70, 80], hip: [-24, 30], kn: [0, 0], lean: 14 },              // running away, one stride
 };
+
+/* a small thing in someone's hand: it follows the end of their right forearm */
+function holdItems(shot) {
+  const count = {};                      // a second thing in the same person's hands goes to the other hand
+  for (const q of [...(shot._items || []), ...(shot._keepItems || [])]) {
+    const who = q.it.hold, a = who && S3D.actors[who];
+    if (!a || !a.root.visible) { if (who) q.o.visible = false; continue; }
+    a.root.updateMatrixWorld(true);
+    const hand = a.R.el.localToWorld(new THREE.Vector3(0, -84 * U, 0.04));
+    const size = (S3D.objs[q.it.obj] || {}).size || [0.1, 0.1, 0.1];
+    // at the hand's side of the body, at belly height, a little toward the camera: beside the person, never over
+    // their face (the hand is drawn in 2D; the thing is 3D)
+    const r = a.root.position, cam = S3D.camera.position;
+    const toCam = new THREE.Vector3(cam.x - r.x, 0, cam.z - r.z).normalize(), right = new THREE.Vector3(toCam.z, 0, -toCam.x);
+    const nth = (count[who] = (count[who] || 0) + 1) - 1;
+    const sideSign = (Math.sign((hand.x - r.x) * right.x + (hand.z - r.z) * right.z) || 1) * (nth % 2 ? -1 : 1);
+    const p = r.clone().addScaledVector(right, sideSign * 0.42).addScaledVector(toCam, 0.12);
+    q.o.position.set(p.x - (q.o.parent ? q.o.parent.position.x : 0), r.y + 0.95 - size[1] * 0.5, p.z);
+    q.o.rotation.set(0, 0, 0);
+    q.o.visible = true;
+  }
+}
+
+/* the elevator's sliding doors: open, opening, closing (near the end of the shot), shut */
+function updateDoors(shot, set, k) {
+  const d = set.group.userData.doors; if (!d) return;
+  const st = shot.doors || "opened";
+  const u = st === "close" ? 1 - ease(clamp((k - 0.45) / 0.35, 0, 1)) : st === "open" ? ease(clamp(k / 0.4, 0, 1)) : st === "shut" ? 0 : 1;
+  d.L.position.x = lerp(d.closedX[0], d.openX[0], u); d.R.position.x = lerp(d.closedX[1], d.openX[1], u);
+}
 
 function poseAt(ac, a, k, t, localT) {
   let name = ac.pose || "stand";
@@ -549,7 +678,7 @@ function poseAt(ac, a, k, t, localT) {
   if (name === "push" || name === "hug") { P.lean += Math.sin(t * 18 + ph) * 4; P.sh[1] += Math.sin(t * 18) * 6; }   // straining
   if (name === "press") P.el[1] += Math.max(0, Math.sin(t * 14)) * 18;   // jabbing the button
   if (name === "place") {               // bends down, reaches to the ground, then presses the thing on
-    const u = clamp(k / 0.45, 0, 1);
+    const u = ac.stillPosed ? 1 : clamp(k / 0.45, 0, 1);
     P = mixPose(Object.assign({}, POSES.stand, { sh: [7, 7], el: [5, 5], lean: 0, head: 0, drop: 0 }), P, easeOut(u));
     if (u >= 1) P.el[1] += Math.max(0, Math.sin(t * 16)) * 10;
   }
@@ -604,11 +733,15 @@ function drawAura(a, on, t) {
 
 function placeActors(shot, set, k, t) {
   const localT = t - shot.start;
-  for (const ac of shot.actors || []) {
+  for (const ac of [...(shot.actors || []), ...(shot._keepActors || [])]) {
     const a = S3D.actors[ac.who]; if (!a) continue;
     let x = ac.x || 0, z = ac.z || 0;
-    const walking = !!ac.to && k < 0.999;
+    let walking = !!ac.to && k < 0.999;
     if (ac.to) { const u = ac.linear ? clamp(k, 0, 1) : ease(k); x = lerp(x, ac.to[0], u); z = lerp(z, ac.to[1], u); }
+    if (ac.from) {                       // walking over from their spot in the shot before (at about 1.4 m/s)
+      const d = Math.hypot(ac.from[0] - (ac.x || 0), ac.from[1] - (ac.z || 0)), dur = clamp(d / 1.4, 0.4, 1.6);
+      if (localT < dur) { const u = ease(localT / dur); x = lerp(ac.from[0], ac.x || 0, u); z = lerp(ac.from[1], ac.z || 0, u); walking = true; }
+    }
     if (ac.action === "dive") {   // a jump to the side and a landing in the dirt
       const u = clamp(localT / 0.55, 0, 1); x += (ac.dir || -1) * easeOut(u) * 1.1; z += easeOut(u) * 0.3;
       a.root.position.set(set.origin + x, Math.sin(u * Math.PI) * 0.45, z);
@@ -627,7 +760,7 @@ function placeActors(shot, set, k, t) {
       // in a carriage: right in the middle of one of its 8 windows, the body cut at the window's lower edge
       const sill = o.position.y + h * (cz !== undefined ? 0.476 : 0.5);
       const wz = cz !== undefined ? cz + o.userData.coachL / 16 : clamp(ac.z || 0, -3, 3);
-      a.root.position.set(set.origin + o.position.x + side * (w / 2 + 0.04), sill - 0.95, o.position.z + wz);
+      a.root.position.set(set.origin + o.position.x + side * (w / 2 + 0.04), sill - (THIGH + SHIN + 9) * U - 0.15, o.position.z + wz);
       a.clip.constant = -sill;
     }
     let flip = !!ac.flip;
@@ -641,7 +774,8 @@ function placeActors(shot, set, k, t) {
     const target = poseAt(Object.assign({}, ac, { walking }), a, k, t, localT);
     if (a.shotIdx !== shot.idx) { a.from = a.pose; a.shotIdx = shot.idx; }
     const xb = clamp(localT / 0.32, 0, 1), c1 = 1.5, c3 = c1 + 1;
-    const bl = a.from ? 1 + c3 * Math.pow(xb - 1, 3) + c1 * Math.pow(xb - 1, 2) : 1;   // ease-out-back
+    // ease-out-back, starting gently: a jump of the whole pose in one frame reads as a cut
+    const bl = a.from ? 1 + c3 * Math.pow(ease(xb) - 1, 3) + c1 * Math.pow(ease(xb) - 1, 2) : 1;
     const P = a.from && xb < 1 ? mixPose(a.from, target, bl) : target;
     a.pose = P;
     applyPose(a, P);
@@ -786,6 +920,7 @@ const POST2 = `
     float l = dot(c, vec3(0.299, 0.587, 0.114)); c = mix(vec3(l), c, sat);
     c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0., 1.);
     c = pow(c, vec3(1. / 2.2));
+    c = clamp((c - 0.5) * 1.12 + 0.5, 0., 1.);       // a firmer contrast, like the references (style.json look.contrast)
     float v = smoothstep(0.95, 0.35, length(vUv - 0.5) * 1.25); c *= mix(0.7, 1.0, v);
     vec4 o = texture2D(tOver, vUv); c = mix(c, o.rgb, o.a);
     c = mix(c, vec3(1.0, 0.97, 0.9), flash);
@@ -810,10 +945,43 @@ function setupPost(W, H) {
   S3D.post = { rt, m, scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), overCv, overG: overCv.getContext("2d"), overTex };
 }
 
+/* the references' camera speeds up fast, cruises and settles slowly (style.json camera.move_curve, 20 speeds
+   from start to stop): its running sum is where the camera is along a move at k (0-1) */
+function styleEase(k) {
+  if (S3D._ease === undefined) {
+    const sp = ((S3D.spec.style || {}).camera || {}).move_curve;
+    if (sp && sp.length > 2) {
+      const pos = [0]; for (let i = 1; i < sp.length; i++) pos.push(pos[i - 1] + (sp[i - 1] + sp[i]) / 2);
+      S3D._ease = pos.map((v) => v / pos[pos.length - 1]);
+    } else S3D._ease = null;
+  }
+  const P = S3D._ease; if (!P) return ease(k);
+  const x = clamp(k, 0, 1) * (P.length - 1), i = Math.min(Math.floor(x), P.length - 2);
+  return lerp(P[i], P[i + 1], x - i);
+}
+
+/* how a shot joins the one before: a glide inside the same place (the references cut only ~3.4 times a minute),
+   an iris when the storyboard asks for it, and between places a whip or a hard cut in the references' proportion
+   (~4 whips to ~3.4 cuts a minute) */
+function joinOf(i) {
+  const shot = S3D.shots[i], prev = S3D.shots[i - 1];
+  if (shot._join) return shot._join;
+  let tr = "cut";
+  if (!prev) tr = "cut";
+  else if (shot.tr === "iris") tr = "iris";
+  else if (S3D.spec.manual && ["cut", "whip", "glide"].includes(shot.tr)) tr = shot.tr;   // a hand-made shot says how it joins
+  else if (prev.set === shot.set) tr = "glide";
+  else {
+    const cam = (S3D.spec.style || {}).camera || {}, w = (cam.whips_per_minute || {}).value || 4, c = (cam.cuts_per_minute || {}).value || 3.4;
+    tr = rnd(i * 7919 + 13)() < w / (w + c) ? "whip" : "cut";
+  }
+  return (shot._join = tr);
+}
+
 /* ---------- the camera on a gentle curve ---------- */
 function camAt(shot, set, k) {
   const c = shot.cam || (shot._cam = shot._cam || viewCam(shot));
-  const u = c.ease === "out" ? easeOut(k) : c.ease === "in" ? easeIn(k) : ease(k);
+  const u = c.ease === "out" ? easeOut(k) : c.ease === "in" ? easeIn(k) : styleEase(k);
   const p0 = V(c.p || [0, 1.5, 5]), l = V(c.l || [0, 1.3, 0]);
   let p = p0.clone();
   if (c.p2) {
@@ -845,24 +1013,40 @@ function s3dFrame(t) {
   const k = (t - shot.start) / Math.max(shot.end - shot.start, 0.01);
   let cam = camAt(shot, set, k);
   const prev = shots[i - 1];
-  const tr = shot.tr || "glide";
-  const TR = shot.trDur || (tr === "glide" ? 0.55 : tr === "whip" ? 0.32 : 0.5);
+  const tr = joinOf(i);
+  const pset = prev ? S3D.sets[prev.set] || set : set;
+  if (tr === "glide" && prev && shot._trDur === undefined) {   // a longer way takes a little longer
+    const a = camAt(prev, pset, 1).p, b = camAt(shot, set, 0).p;
+    // the references' glide to a new framing: ~1-1.3 s (10-12 frames speeding up, 3-4 at full speed, 12-15
+    // slowing down), then the camera keeps drifting slowly in the new shot
+    const dur = shot.end - shot.start;
+    shot._trDur = clamp(0.9 + a.distanceTo(b) * 0.05, 0.9, Math.min(1.3, dur * 0.6));
+  }
+  const TR = shot.trDur || (tr === "glide" ? shot._trDur : tr === "whip" ? 0.14 : 0.5);   // a whip is ~8 frames: 4 out, 4 in
   let irisV = 2, flash = 0;
   const into = t - shot.start;
   if (prev && into < TR) {
-    const pset = S3D.sets[prev.set] || set;
     const u = into / TR;
-    if (tr === "glide" && pset === set) {
-      const from = camAt(prev, pset, 1); const e = easeOut(u);
+    if (tr === "glide") {
+      const from = camAt(prev, pset, 1); const e = styleEase(u);
       cam = { p: from.p.clone().lerp(cam.p, e), l: from.l.clone().lerp(cam.l, e), fov: lerp(from.fov, cam.fov, e), roll: lerp(from.roll, cam.roll, e), focus: cam.focus };
     } else if (tr === "whip") { cam.l.x += (1 - easeOut(u)) * 6; }
     else if (tr === "iris") { irisV = lerp(0.0, 1.2, easeOut(u)); }
   }
+  const next = shots[i + 1];                              // a whip starts in this shot: the camera rushes away
+  if (next && joinOf(i + 1) === "whip" && t > shot.end - 0.14) cam.l.x -= easeIn((t - (shot.end - 0.14)) / 0.14) * 6;
   if (shot.irisOut && k > 0.8) irisV = Math.min(irisV, lerp(1.2, 0.0, easeIn((k - 0.8) / 0.2)));
   if (shot.flash !== undefined) flash = Math.max(flash, Math.max(0, 1 - Math.abs(t - (shot.start + shot.flash)) * 6) * 0.6);
+  drawFrame(shot, set, k, t, cam, irisV, flash);
+  return i;
+}
+
+/* everything after the camera is known: light, people, things, effects, post, the picture */
+function drawFrame(shot, set, k, t, cam, irisV, flash) {
   applyTime(set.time);
   skyLight(set);
-  S3D.post.m.uniforms.sat.value = set.time.sat !== undefined ? set.time.sat : 1.1;
+  // a little less colour than before: the references' saturation is 43/100 (style.json look.saturation)
+  S3D.post.m.uniforms.sat.value = (set.time.sat !== undefined ? set.time.sat : 1.1) * 0.85;
   S3D.hemi.intensity *= 0.6;   // the sky's own light does part of the fill now
 
   const C = S3D.camera;
@@ -888,6 +1072,7 @@ function s3dFrame(t) {
   if (S3D.ship) S3D.ship.rotation.x = 0.1 + Math.sin(t * 0.4) * 0.05;
   for (const sh of S3D.shots) for (const { o } of sh._items || []) o.visible = false;
   updateItems(shot, k, t);
+  for (const q of shot._keepItems || []) q.o.visible = true;   // things from the shots before in this place stay
   for (const f of S3D.fires || []) { const w = Math.sin(t * 13 + f.seed) * 0.5 + Math.sin(t * 7.3 + f.seed * 2) * 0.5; f.grp.scale.y = 1 + w * 0.12; f.l.intensity = f.base * (0.85 + w * 0.15); }
   for (const fl of S3D.flags || []) {     // banners wave in the wind
     const pos = fl.geo.attributes.position, b = fl.base;
@@ -895,6 +1080,9 @@ function s3dFrame(t) {
     pos.needsUpdate = true; fl.geo.computeVertexNormals();
   }
   placeActors(shot, set, k, t);
+  holdItems(shot);
+  updateDoors(shot, set, k);
+  if (S3D.onFrame) S3D.onFrame(shot, set, k, t);   // the story's own moving parts
   const projScale = S3D.renderer.domElement.height * 0.5 / Math.tan(C.fov * D2R * 0.5);
   for (const e of EMITTERS) { e.material.uniforms.uTime.value = t; e.material.uniforms.uScale.value = projScale; }
   for (const { it, o } of shot._items || []) {
@@ -954,7 +1142,6 @@ function s3dFrame(t) {
   const R = S3D.renderer;
   R.setRenderTarget(P.rt); R.render(S3D.scene, C);
   R.setRenderTarget(null); R.render(P.scene, P.cam);
-  return i;
 }
 
 window.s3dFrame = s3dFrame;

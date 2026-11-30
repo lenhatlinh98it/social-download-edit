@@ -93,8 +93,9 @@ def parse(text, n=5):
 def generate(title, country, keys, template="", log=None):
     """5 hashtags for `title` on a TikTok account in `country` (JP, US…). `keys`: one Gemini key or several - when
     one is out of free requests or refused, the next one is used."""
+    import gemini_web
     keys = key_list(keys)
-    if not keys:
+    if not keys and not gemini_web.ready():
         raise HashtagError("Add your free Gemini API key in the Settings tab first.")
     if not (title or "").strip():
         raise HashtagError("Write the title first.")
@@ -102,6 +103,13 @@ def generate(title, country, keys, template="", log=None):
     template = template or DEFAULT_PROMPT
     prompt = template.replace("{market}", market).replace("{country}", (country or "").upper())
     prompt = prompt.replace("{title}", title.strip()) if "{title}" in template else f"{prompt}\n\n{title.strip()}"
+    tags = parse(gemini_web.ask("hashtags", prompt, log=log or (lambda _m: None)))
+    if tags:
+        if log:
+            log(f"Hashtags from the Gemini skill: {' '.join(tags)}")
+        return tags
+    if not keys:
+        raise HashtagError("The Gemini skill did not give hashtags and there is no Gemini API key in the Settings tab.")
     last, codes, refused = None, [], set()
     for i, key, model, search in attempts(keys):
         if i in refused:

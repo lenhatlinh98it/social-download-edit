@@ -635,6 +635,7 @@ async function loadTT() {
   Object.assign(tt, await api.tt_state());
   renderTT();
   loadHashtagSettings();
+  loadGeminiWeb();
   loadPixabay();
 }
 
@@ -919,6 +920,58 @@ $("#ttGeminiKeys").addEventListener("click", async (e) => {
   if (!b) return;
   showGeminiKeys(await api.tt_hashtag_settings(null, null, Number(b.dataset.rm)));
 });
+/* ---------- Gemini skills: asked on gemini.google.com before the API keys ---------- */
+function showGeminiWeb(s) {
+  $("#gwOn").checked = s.on;
+  $("#gwProfile").innerHTML = (s.profiles.length ? "" : `<option value="">${s.chromeRoot ? "No Chrome profiles" : "Choose the Chrome Portable folder first"}</option>`) +
+    s.profiles.map((p) => `<option value="${esc(p.dir)}"${p.dir === s.profile ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+  if (s.profiles.length && !s.profiles.some((p) => p.dir === s.profile)) $("#gwProfile").value = "";
+}
+async function loadGeminiWeb() {
+  if ($("#gwOn")) showGeminiWeb(await api.gemini_web_settings());
+}
+$("#gwOn")?.addEventListener("change", async () => {
+  const s = await api.gemini_web_settings($("#gwOn").checked, $("#gwProfile").value);
+  showGeminiWeb(s);
+  toast("success", s.on ? "Gemini skills on" : "Gemini skills off", s.on ? "Asked before the Gemini API keys" : "Only the Gemini API keys are used");
+});
+$("#gwProfile")?.addEventListener("change", async () => {
+  showGeminiWeb(await api.gemini_web_settings(null, $("#gwProfile").value));
+});
+$("#gwBuild")?.addEventListener("click", async () => {
+  const b = $("#gwBuild");
+  b.disabled = true;
+  $("#gwStatus").textContent = "Checking the skills on gemini.google.com…";
+  try {
+    const r = await api.gemini_web_build();
+    if (r.error) {
+      $("#gwStatus").textContent = "";
+      toast("error", "Could not build the skills", r.error);
+    } else if (r.missing.length) {
+      $("#gwStatus").textContent = `Still missing: ${r.missing.join(", ")}`;
+      toast("error", "Some skills are still missing", r.missing.join(", "));
+    } else {
+      $("#gwStatus").textContent = r.made.length ? `Made ${r.made.length}, ${r.had.length} were already there` : `All ${r.had.length} skills are there`;
+      toast("success", r.made.length ? `Made ${r.made.length} Gemini skill(s)` : "Every Gemini skill is there", r.made.join(", "));
+    }
+  } finally {
+    b.disabled = false;
+  }
+});
+$("#gwTest")?.addEventListener("click", async () => {
+  const b = $("#gwTest");
+  b.disabled = true;
+  $("#gwStatus").textContent = "Asking grabber-hashtags…";
+  try {
+    const r = await api.gemini_web_test();
+    $("#gwStatus").textContent = r.ok ? r.answer : "";
+    if (r.ok) toast("success", "Gemini skills work", r.answer);
+    else toast("error", "Gemini skills did not answer", r.error);
+  } finally {
+    b.disabled = false;
+  }
+});
+
 /* ---------- Pixabay key: stock footage for Story video ---------- */
 function showPixabay(s) {
   $("#pxKey").value = "";

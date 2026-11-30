@@ -1080,23 +1080,33 @@ def write_voiceover(gemini_keys, title, transcript, frames, seconds, language, l
     for f in frames:
         with open(f, "rb") as fh:
             parts.append({"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"})
+    def finish(text):
+        """The spoken text tidied and cut to fit the clip, or "" when too short to use."""
+        text = text.strip().strip('"“”')
+        if amount == "light":  # one line per sentence, numbering dropped, each line ends like a sentence
+            lines = [ln for ln in (re.sub(r"^\s*(\d+[.):]|[-*•])\s*", "", ln).strip() for ln in text.splitlines()) if ln]
+            text = " ".join(ln if re.search(r"[.!?。！？]$", ln) else ln + ("?" if k == len(lines) - 1 else ".")
+                            for k, ln in enumerate(lines))  # the last line is the question
+        text = re.sub(r"\s+", " ", re.sub(r"[*_#]|\[[^\]]*\]|\([^)]*\)", "", text)).strip()
+        if len(text.split()) < 5:
+            return ""
+        if len(text.split()) > words * 1.4:  # too long for the clip: keep whole sentences that fit
+            keep = []
+            for sent in re.split(r"(?<=[.!?。！？])\s*", text):
+                if keep and len(" ".join(keep + [sent]).split()) > words * 1.2:
+                    break
+                keep.append(sent)
+            text = " ".join(keep).strip()
+        return text
+    import gemini_web
+    text = finish(gemini_web.ask_parts("voiceover", parts, log))
+    if text:
+        return text
     for i, key, model, _ in hashtags.attempts(gemini_keys):
         try:
-            text = _gemini_parts(key, model, parts).strip().strip('"“”')
-            if amount == "light":  # one line per sentence, numbering dropped, each line ends like a sentence
-                lines = [ln for ln in (re.sub(r"^\s*(\d+[.):]|[-*•])\s*", "", ln).strip() for ln in text.splitlines()) if ln]
-                text = " ".join(ln if re.search(r"[.!?。！？]$", ln) else ln + ("?" if k == len(lines) - 1 else ".")
-                                for k, ln in enumerate(lines))  # the last line is the question
-            text = re.sub(r"\s+", " ", re.sub(r"[*_#]|\[[^\]]*\]|\([^)]*\)", "", text)).strip()
-            if len(text.split()) >= 5:
+            text = finish(_gemini_parts(key, model, parts))
+            if text:
                 hashtags.worked(i)
-                if len(text.split()) > words * 1.4:  # too long for the clip: keep whole sentences that fit
-                    keep = []
-                    for sent in re.split(r"(?<=[.!?。！？])\s*", text):
-                        if keep and len(" ".join(keep + [sent]).split()) > words * 1.2:
-                            break
-                        keep.append(sent)
-                    text = " ".join(keep).strip()
                 return text
         except urllib.error.HTTPError as ex:
             log(f"Voiceover: Gemini {model} (key {i + 1}) failed: HTTP {ex.code}")
@@ -1131,7 +1141,7 @@ def thumbnail_plan(gemini_keys, title, transcript, frames, language, ratio, log)
         with open(f, "rb") as fh:
             parts += [{"type": "text", "text": f"Frame {k + 1}"},
                       {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
-    got = _gemini_json(gemini_keys, parts, log, "Thumbnail")
+    got = _gemini_json(gemini_keys, parts, log, "Thumbnail", task="thumbnail")
     if not got or not str(got.get("prompt") or "").strip():
         return None
     try:
@@ -1198,8 +1208,17 @@ def _json_answer(text):
     return json.loads(m.group(0) if m else text)
 
 
-def _gemini_json(gemini_keys, parts, log, what):
+def _gemini_json(gemini_keys, parts, log, what, task=None):
+    """The JSON answer to `parts`: the Gemini skill for `task` first (gemini_web), then every model on each key."""
     import hashtags
+    if task:
+        import gemini_web
+        text = gemini_web.ask_parts(task, parts, log)
+        if text:
+            try:
+                return _json_answer(text)
+            except Exception as ex:  # noqa: BLE001 - not JSON: the API keys
+                log(f"{what}: the Gemini skill's answer could not be read ({type(ex).__name__}) - trying the API keys")
     for i, key, model, _ in hashtags.attempts(gemini_keys):
         try:
             out = _json_answer(_gemini_parts(key, model, parts))
@@ -1225,18 +1244,20 @@ def screen_lines(ffmpeg, src, parts, gemini_keys, folder, log, step=1.0, batch=2
             frames.append((round(offset + (n - 1) * step, 2), pattern % n))
             n += 1
         offset += b - a
+    import gemini_web
     reads = []
-    for k in range(0, len(frames), batch):
-        part = frames[k:k + batch]
-        content = [{"type": "text", "text": SCREEN_PROMPT}]
-        for t, jpg in part:
-            with open(jpg, "rb") as fh:
-                content += [{"type": "text", "text": f"t={t}"},
-                            {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
-        got = _gemini_json(gemini_keys, content, log, "On-screen text") or {}
-        by_t = {round(float(f.get("t", -1)), 2): str(f.get("text") or "").strip() for f in got.get("frames") or []
-                if isinstance(f, dict)}
-        reads += [(t, re.sub(r"\s*\n\s*", " ", by_t.get(t, ""))) for t, _ in part]
+    with gemini_web.keep(log):   # one Chrome window for every batch of frames
+        for k in range(0, len(frames), batch):
+            part = frames[k:k + batch]
+            content = [{"type": "text", "text": SCREEN_PROMPT}]
+            for t, jpg in part:
+                with open(jpg, "rb") as fh:
+                    content += [{"type": "text", "text": f"t={t}"},
+                                {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
+            got = _gemini_json(gemini_keys, content, log, "On-screen text", task="screen-reader") or {}
+            by_t = {round(float(f.get("t", -1)), 2): str(f.get("text") or "").strip() for f in got.get("frames") or []
+                    if isinstance(f, dict)}
+            reads += [(t, re.sub(r"\s*\n\s*", " ", by_t.get(t, ""))) for t, _ in part]
     lines = []
     norm = lambda x: re.sub(r"\s+", "", x)
     for t, text in reads:
@@ -1250,7 +1271,7 @@ def screen_lines(ffmpeg, src, parts, gemini_keys, folder, log, step=1.0, batch=2
 def translate_lines(gemini_keys, lines, language, log):
     """The lines in `language`, or None."""
     got = _gemini_json(gemini_keys, [{"type": "text", "text": SCREEN_TRANSLATE.format(
-        language=VO_LANGS.get(language, language), lines="\n".join(lines))}], log, "Translation")
+        language=VO_LANGS.get(language, language), lines="\n".join(lines))}], log, "Translation", task="translator")
     out = [str(x).strip() for x in (got or {}).get("lines") or []]
     return out if len(out) == len(lines) else None
 

@@ -1,0 +1,215 @@
+{
+ "source": "20 reference shorts",
+ "measured": "2026-11-30",
+ "camera": {
+  "shot_seconds": {
+   "value": 12.6999,
+   "low": 2.7866,
+   "high": 40.93,
+   "videos": 20
+  },
+  "cuts_per_minute": {
+   "value": 3.437,
+   "low": 0.6941,
+   "high": 10.3378,
+   "videos": 20
+  },
+  "whips_per_minute": {
+   "value": 3.9819,
+   "low": 0.9823,
+   "high": 13.7746,
+   "videos": 20
+  },
+  "whip_frames": {
+   "value": 8.0,
+   "low": 3.0,
+   "high": 11.0,
+   "videos": 19
+  },
+  "moving_share": {
+   "value": 0.7674,
+   "low": 0.5744,
+   "high": 0.8698,
+   "videos": 20
+  },
+  "speed_frame_widths_per_frame": {
+   "value": 0.0096,
+   "low": 0.0046,
+   "high": 0.015,
+   "videos": 20
+  },
+  "zoom_per_second": {
+   "value": 0.0573,
+   "low": 0.0038,
+   "high": 0.0973,
+   "videos": 20
+  },
+  "push_in_share": {
+   "value": 0.6667,
+   "low": 0.3933,
+   "high": 1.0,
+   "videos": 20
+  },
+  "pull_out_share": {
+   "value": 0.1938,
+   "low": 0.0,
+   "high": 0.5,
+   "videos": 20
+  },
+  "move_curve": [
+   0.167,
+   0.338,
+   0.403,
+   0.448,
+   0.47,
+   0.473,
+   0.484,
+   0.492,
+   0.498,
+   0.501,
+   0.501,
+   0.5,
+   0.502,
+   0.49,
+   0.476,
+   0.455,
+   0.414,
+   0.368,
+   0.301,
+   0.153
+  ],
+  "move_peak_at": {
+   "value": 0.4721,
+   "low": 0.3607,
+   "high": 0.6393,
+   "videos": 20
+  },
+  "parallax_far_vs_near": {
+   "value": 0.8176,
+   "low": 0.5396,
+   "high": 0.9958,
+   "videos": 20
+  }
+ },
+ "characters": {
+  "figure_height_heads": {
+   "value": 3.0169,
+   "low": 2.2274,
+   "high": 3.3074,
+   "videos": 20
+  },
+  "head_height_share": {
+   "value": 0.0823,
+   "low": 0.0665,
+   "high": 0.1107,
+   "videos": 20
+  },
+  "heads_per_frame": {
+   "value": 0.0,
+   "low": 0.0,
+   "high": 1.0,
+   "videos": 20
+  },
+  "outline_top": {
+   "value": 0.0326,
+   "low": 0.029,
+   "high": 0.0458,
+   "videos": 20
+  },
+  "outline_side": {
+   "value": 0.0475,
+   "low": 0.0324,
+   "high": 0.0551,
+   "videos": 20
+  },
+  "outline_chin": {
+   "value": 0.0586,
+   "low": 0.0557,
+   "high": 0.0723,
+   "videos": 20
+  },
+  "skin": "#f7edec",
+  "ink": "#27182a",
+  "blink_frames": {
+   "value": 2.0,
+   "low": 2.0,
+   "high": 2.6,
+   "videos": 5
+  },
+  "blink_gap_seconds": null
+ },
+ "look": {
+  "brightness": {
+   "value": 47.7026,
+   "low": 33.5261,
+   "high": 56.5031,
+   "videos": 20
+  },
+  "contrast": {
+   "value": 20.6507,
+   "low": 18.4164,
+   "high": 23.8814,
+   "videos": 20
+  },
+  "saturation": {
+   "value": 43.4952,
+   "low": 33.613,
+   "high": 54.1951,
+   "videos": 20
+  },
+  "warmth": {
+   "value": -0.325,
+   "low": -10.4249,
+   "high": 6.6841,
+   "videos": 20
+  },
+  "vignette": {
+   "value": 0.7431,
+   "low": 0.5806,
+   "high": 0.8557,
+   "videos": 20
+  },
+  "palette": [
+   {
+    "hex": "#261e2c",
+    "share": 0.149
+   },
+   {
+    "hex": "#e4e0df",
+    "share": 0.093
+   },
+   {
+    "hex": "#424249",
+    "share": 0.058
+   },
+   {
+    "hex": "#120f25",
+    "share": 0.054
+   },
+   {
+    "hex": "#6d6c6c",
+    "share": 0.049
+   },
+   {
+    "hex": "#39456a",
+    "share": 0.038
+   },
+   {
+    "hex": "#2d3583",
+    "share": 0.037
+   },
+   {
+    "hex": "#5c362e",
+    "share": 0.035
+   },
+   {
+    "hex": "#7f4331",
+    "share": 0.032
+   },
+   {
+    "hex": "#939491",
+    "share": 0.032
+   }
+  ]
+ }
+}

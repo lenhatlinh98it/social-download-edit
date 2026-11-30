@@ -65,7 +65,7 @@ def youtube_thumbnail_plan(gemini_keys, title, story, frames, log):
         with open(f, "rb") as fh:
             parts += [{"type": "text", "text": f"Picture {k + 1}"},
                       {"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"), "mime_type": "image/jpeg"}]
-    got = smartcut._gemini_json(gemini_keys, parts, log, "Thumbnail")
+    got = smartcut._gemini_json(gemini_keys, parts, log, "Thumbnail", task="thumbnail")
     if not got or not str(got.get("prompt") or "").strip():
         return None
     try:
@@ -1026,6 +1026,16 @@ def plan(script, gemini_keys, ollama_model, log=lambda _m: None):
     import smartcut
     prompt = PLAN_PROMPT.format(templates="\n".join(f'- "{k}": {v}' for k, v in SCENES.items()),
                                 icons=", ".join(ICONS), moods=", ".join(MOODS), script=script.strip())
+    import gemini_web
+    text = gemini_web.ask("stickman-scenes", prompt, log=log)
+    if text:
+        try:
+            scenes = _clean(story._json_from(text), script)
+        except Exception:  # noqa: BLE001 - not JSON: the API keys
+            scenes = None
+        if scenes:
+            return scenes, "Gemini skill"
+        log("The Gemini skill changed the narration - trying the API keys")
     keys = hashtags.key_list(gemini_keys)
     refused = set()
     for i, key, model, _ in hashtags.attempts(keys):
