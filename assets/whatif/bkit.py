@@ -197,6 +197,7 @@ def card(name, loc, height=1.8, parent=None, tint="#ffffff"):
         c.objects.unlink(o)
     _noline().objects.link(o)
     o["is_card"] = True
+    o["h"] = height        # the card is a flat plane (no z size): keep its height for placing it by the feet
     return o
 
 
@@ -375,3 +376,24 @@ def big_top(loc=(0, 30, 0), r=18):
         box("#c62828" if i % 2 else "#f4efe2", (math.cos(a) * r, math.sin(a) * r, 5), (r * 0.42, 0.3, 10), rot=(0, 0, a + math.pi / 2), parent=g)
     cone("#c62828", (0, 0, 10 + r * 0.35), r=r * 1.05, h=r * 0.7, sides=16, parent=g)
     return g
+
+
+def flipbook(names, loc, height=1.8, parent=None):
+    """Several drawings of one person at the same spot (e.g. two running poses); show(book, f, i) picks the one seen."""
+    return [card(n, loc, height, parent=parent) for n in names]
+
+
+def show(book, f, i):
+    """Key which drawing of a flipbook is visible at frame f (the others hide)."""
+    for k, o in enumerate(book):
+        o.hide_render = k != i
+        o.keyframe_insert("hide_render", frame=f)
+        for fc in (o.animation_data.action.fcurves if o.animation_data and o.animation_data.action and hasattr(o.animation_data.action, "fcurves") else []):
+            for kp in fc.keyframe_points:
+                kp.interpolation = "CONSTANT"
+
+
+def move_book(book, f, loc):
+    """Key a flipbook (or a single card in a list) so its feet are at loc."""
+    for o in book:
+        key(o, f, (loc[0], loc[1], loc[2] + o["h"] / 2))

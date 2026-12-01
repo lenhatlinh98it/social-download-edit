@@ -39,6 +39,14 @@ complete package: meta.json, scenes.js, and blender/heliFly.py.
 - Arms: `+` swings a limb out and up on both sides. Zombies reach with `shamble` (both arms to one side), or with
   arms up (150) against glass.
 - Night scenes: keep `dark()` at 0.15–0.45 over places with zombies or people in them, or the figures disappear.
+- People must stand ON things (user, 2026-12-01: the train robber "looked like flying"):
+  - In 2D, never draw a big person floating over a small vehicle. Either a close shot of them standing on the roof
+    or deck, or a wide shot at matching scale.
+  - A person on a moving vehicle in 3D: parent the card to the vehicle and put the feet on its top (`move_book`;
+    card height ≈ 1.8–2.7 m). A frozen run pose sliding sideways reads as flying: use `flipbook` with two stepping
+    drawings (legs ±12–16°, no lean) and `show(book, f, int(t*8) % 2)`. A runner works best coming toward the camera.
+  - A chase wide shot: frame it like the prototype, with the camera alongside at about 14–17 m (lens 26) and a
+    little slower than the vehicle.
 - Blender: put the cards within about ±1.2 m of the camera's x. Camera at about 5–7 m and lens 20–24. Aim the target
   so the people sit in the lower third.
 - In bash, write patch scripts to files with the Write tool. Inline heredocs with quotes and backticks break.
