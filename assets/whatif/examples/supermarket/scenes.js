@@ -120,3 +120,4 @@ S.helpHello = (lt) => {
   return g;
 };
 
+S.heliFly = S.heliPass;   // the rescue helicopter, drawn in 2D

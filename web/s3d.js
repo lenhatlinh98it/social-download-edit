@@ -1,8 +1,7 @@
 "use strict";
-/* Editor mode: 2D-3D (owner edition) - WhatIf videos: flat cut-out cartoons drawn in SVG, a few shots in Blender.
+/* Editor mode: 2D-3D (owner edition) - WhatIf videos: flat cut-out cartoons drawn in SVG.
    1. paste or open a script package (Claude writes it in chat: the narration, the scenes, the shots),
-   2. render: AI Studio reads the narration, the shots are timed on its words, Blender renders the 3D shots and a
-      headless Chrome draws every frame. */
+   2. render: AI Studio reads the narration, the shots are timed on its words and a headless Chrome draws every frame. */
 
 const s3 = { ready: false, pkg: null, running: false, music: "none", musicFile: "", result: null };
 
@@ -17,7 +16,7 @@ function s3RenderShots() {
   const p = s3.pkg;
   $("#s3Shots").innerHTML = p ? p.shots.map(([from, scene], i) => `<div class="st-scene s3-shot">
     <span class="fidx">${i + 1}</span><span class="s3-from" title="The shot starts on these words">“${esc(from)}…”</span>
-    <span class="muted s3-who">${esc(scene)}${p.blender[scene] ? " · 3D (Blender)" : ""}</span></div>`).join("")
+    <span class="muted s3-who">${esc(scene)}</span></div>`).join("")
     : emptyHtml("No script package yet", "Ask Claude for a WhatIf script package, then paste it above or open its .json file.");
 }
 
@@ -53,7 +52,7 @@ async function s3Load() {
     ? `<option value="">Choose…</option>` + res.profiles.map((p) => `<option value="${esc(p.dir)}">${esc(p.name)}</option>`).join("")
     : `<option value="">Set the Chrome Portable folder in the Settings tab first</option>`;
   prof.value = res.profiles.some((p) => p.dir === keep) ? keep : "";
-  $("#s3Engine").textContent = res.blender ? "3D shots: Blender found" : "Blender not found: packages with 3D shots can't render";
+  $("#s3Engine").textContent = "";
   s3RenderShots();
   s3Render();
 }
@@ -90,12 +89,7 @@ function s3UsePackage(res) {
   s3RenderShots();
   s3Render();
   s3Save();
-  const n3 = p.shots.filter(([, sc]) => p.blender[sc]).length;
-  // Blender shots are Python scripts that run on this computer: say so, once per package
-  if (Object.keys(p.blender).length && !confirm(`This package has ${Object.keys(p.blender).length} Blender shot(s): Python scripts that run on this computer when you render.\n\nOnly use packages you made with Claude or otherwise trust. Load it?`)) {
-    s3.pkg = null; s3RenderShots(); s3Render(); return;
-  }
-  $("#s3Status").textContent = `Script package: ${p.shots.length} shots${n3 ? ` (${n3} in Blender)` : ""} — render when ready`;
+  $("#s3Status").textContent = `Script package: ${p.shots.length} shots — render when ready`;
 }
 $("#s3PkgUse").addEventListener("click", async () => s3UsePackage(await api.s3d_package($("#s3Pkg").value)));
 $("#s3PkgOpen").addEventListener("click", async () => s3UsePackage(await api.s3d_open_package()));

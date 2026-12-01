@@ -376,15 +376,12 @@ const label = (x, y, text, size = 64, col = "#fff", rot = 0) => `<text x="${x}" 
 const S = {};
 let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0;
 function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; }
-/* a Blender shot: its rendered frame (a data URL) under the scene's own overlay, if the story drew one */
-function seqFrame(url) { return url ? `<image href="${url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice"/>` : `<rect width="${W}" height="${H}" fill="#222"/>`; }
-function renderFrame(t, frameUrl) {
+function renderFrame(t) {
   const shot = EDL.find((e) => t >= e[1] && t < e[2]) || EDL[EDL.length - 1];
   const [name, a] = shot, lt = t - a, fn = S[name];
   NOW_T = t; SHOT_LT = lt; SHOT_I = EDL.indexOf(shot); EDL_START = a;
   let svg = "";
-  if (shot[3] === "blender") svg = seqFrame(frameUrl) + (fn ? fn(lt, t) : "");
-  else if (fn) svg = fn(lt, t);
+  if (fn) svg = fn(lt, t);
   else svg = `<rect width="${W}" height="${H}" fill="#300"/><text x="540" y="960" text-anchor="middle" font-size="60" fill="#fff">missing scene ${name}</text>`;
   document.getElementById("fg").innerHTML = DEFS + svg + (CAPTIONS ? caption(t) : "");
   return name;
