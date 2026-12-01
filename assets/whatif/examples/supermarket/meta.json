@@ -1,0 +1,123 @@
+{
+ "title": "What If a Zombie Outbreak Trapped You in a Supermarket",
+ "script": "It's nine at night. You and your two friends, Jake and Mia, are grabbing snacks at the supermarket when the screaming starts outside. People sprint past the windows. Then something slams into the glass. Mia locks the doors. Jake grabs a shopping cart and says, relax, we've got food for a hundred years. Night one. The power cuts out. Only the emergency lights stay on. Through the glass, you can see them. Dozens. Just standing there, staring in. Day three. The fridges are warm and the meat starts to stink. Mia says the fresh food is already turning, so you stack cans, rice, and water by the back door. Day seven. Jake opens a bag of chips way too loud, and every head outside turns at once. Day twelve. The glass cracks. One long, thin line, right down the middle. Mia says you have to get to the roof, where a helicopter could spot you. You drag a ladder up through the stockroom, bolt the roof door, and paint a giant message on the roof. Day fifteen. You hear it. Rotors. A helicopter swings over, slows down, and keeps flying. Then you see why. You didn't paint the message. Jake did. It doesn't say HELP. It says HELLO.",
+ "voice": "Mako",
+ "voiceStyle": "Gripping What If storyteller for YouTube Shorts: second person, fast-paced and punchy, rising tension day by day, a hushed suspense voice on the scary beats, deadpan on Jake's dumb lines, a sharp comic sting on the twist, short pauses only, never slow or sleepy.",
+ "musicPrompt": "Instrumental only, no vocals. Cinematic What If survival underscore for a fast animated short: ticking synth pulse, low drones, glassy scrapes, a creeping heartbeat drum that builds to helicopter-like rhythmic chops, a comic stop on the last word. Clean mix.",
+ "shots": [
+  [
+   "It's nine at",
+   "storeWide"
+  ],
+  [
+   "You and your",
+   "trioTags"
+  ],
+  [
+   "when the screaming",
+   "trioScream"
+  ],
+  [
+   "People sprint past",
+   "windowsRun"
+  ],
+  [
+   "Then something slams",
+   "glassSlam"
+  ],
+  [
+   "Mia locks the",
+   "miaLock"
+  ],
+  [
+   "Jake grabs a",
+   "jakeCart"
+  ],
+  [
+   "Night one. The",
+   "powerCut"
+  ],
+  [
+   "Only the emergency",
+   "emergency"
+  ],
+  [
+   "Through the glass,",
+   "glassHorde"
+  ],
+  [
+   "Dozens. Just",
+   "hordeStare"
+  ],
+  [
+   "Day three. The",
+   "stink"
+  ],
+  [
+   "Mia says the",
+   "stack"
+  ],
+  [
+   "Day seven. Jake",
+   "chips"
+  ],
+  [
+   "and every head",
+   "headsTurn"
+  ],
+  [
+   "Day twelve. The",
+   "crack"
+  ],
+  [
+   "One long, thin",
+   "crackClose"
+  ],
+  [
+   "Mia says you",
+   "miaRoof"
+  ],
+  [
+   "You drag a",
+   "ladder"
+  ],
+  [
+   "and paint a",
+   "painting"
+  ],
+  [
+   "Day fifteen. You",
+   "listen"
+  ],
+  [
+   "A helicopter swings",
+   "heliFly"
+  ],
+  [
+   "Then you see",
+   "reveal"
+  ],
+  [
+   "Jake did.",
+   "jakeProud"
+  ],
+  [
+   "It doesn't say",
+   "helpHello"
+  ]
+ ],
+ "cards": {
+  "you": {
+   "who": "you",
+   "pose": "wave"
+  },
+  "jake": {
+   "who": "jake",
+   "pose": "cheer"
+  },
+  "mia": {
+   "who": "mia",
+   "pose": "wave"
+  }
+ }
+}
