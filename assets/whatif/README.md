@@ -42,7 +42,7 @@ python whatif.py check story.json grid.jpg      # one frame per shot (narration 
 ## scenes.js: the drawn shots
 
 Each scene returns SVG markup for a 1080×1920 frame. `lt` is seconds into the shot and `t` is seconds into the video.
-Keep the bottom fifth clear (captions sit around y 1430). Every shot gets a slow push-in. Hard cuts only.
+Keep the bottom fifth clear (captions sit around y 1430). Every shot gets a slow push-in (which also drifts sideways). Hard cuts only. **Nobody stands still for a whole shot:** give each person on screen at least one `act` change or `move`. Examples: they walk in, turn, point, draw, throw up their hands, or step back.
 
 ```js
 S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
@@ -54,6 +54,7 @@ S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
 | Helper | What it does |
 |---|---|
 | `P(who, pose, x, y, scale, extra, flip)` | A person, feet at (x, y). About 700 px tall at scale 1 (1.2–1.4 for medium shots, 1.6–2.4 for close-ups). |
+| **Motion (in `extra`)** | Every `P()` breathes, sways, glances and blinks on its own (`still: true` turns that off). `act: [[t, "pose" \| {...}], ...]` changes the pose over the shot (seconds into the shot; the limbs move smoothly between keys). `move: [[t, dx, dy], ...]` walks or runs along a path (px), with the legs and arms swinging. `talk: true` moves the mouth on the narration's words, or `talk: [from, to]` within the shot. |
 | `person(look, pose)` | The raw drawing. `look`: a name from LOOKS, or `{skin, hair, hairStyle: short\|cap\|bun\|messy\|bald, cap, shirt, jacket, pants, shoes, body, zombie, glasses}` |
 | LOOKS | `you`, `jake` (red cap, big), `mia` (bun, glasses, jacket), `z1` `z2` `z3` (zombies) |
 | POSE | `stand talk point pointUp shrug scared cheer wave shamble hold holdBoth push run crouch paint noseHold` |

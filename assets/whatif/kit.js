@@ -9,12 +9,64 @@ const easeOut = (k) => 1 - Math.pow(1 - clamp(k, 0, 1), 3);
 const back = (k) => { k = clamp(k, 0, 1); const c = 1.9; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
 const FONT = "Segoe UI Black, Arial Black, sans-serif", FONTB = "Segoe UI Semibold, Segoe UI, Arial, sans-serif";
 const rng = (seed) => { let r = seed; return () => (r = (r * 16807) % 2147483647) / 2147483647; };
-const pushIn = (lt, cx, cy, k = 0.03, s0 = 1) => { const s = s0 * Math.exp(k * lt); return `translate(${cx} ${cy}) scale(${s}) translate(${-cx} ${-cy})`; };
+const pushIn = (lt, cx, cy, k = 0.03, s0 = 1, drift = null) => {
+  const s = s0 * Math.exp(k * lt), d = drift === null ? (SHOT_I % 2 ? 1 : -1) * 14 : drift;   // px per second, sideways
+  return `translate(${(d * lt).toFixed(1)} 0) translate(${cx} ${cy}) scale(${s}) translate(${-cx} ${-cy})`; };
 const pop = (lt, t0, inner, cx, cy, dur = .2) => lt < t0 ? "" : `<g transform="translate(${cx} ${cy}) scale(${back((lt - t0) / dur)}) translate(${-cx} ${-cy})">${inner}</g>`;
 const blink = (lt, ts) => ts.some((b) => lt >= b && lt < b + .1);
 const talking = (lt, a = 0, b = 99) => lt >= a && lt < b && Math.floor(lt * 7.5) % 2 === 0;
 const shake = (lt, a, b, amp = 10) => lt > a && lt < b ? `translate(${(Math.sin(lt * 97) * amp).toFixed(1)} ${(Math.cos(lt * 83) * amp * .6).toFixed(1)})` : "";
-const P = (who, pose, x, y, s = 1, extra = {}, flip = false) => `<g transform="translate(${x} ${y}) scale(${flip ? -s : s} ${s})">${person(who, Object.assign({}, POSE[pose] || {}, extra))}</g>`;
+/* P(who, pose, x, y, scale, extra, flip): a person, alive. extra may hold:
+   act:  [[t, "pose" | {...}], ...]  poses over the shot (seconds into the shot); limbs move smoothly between them
+   move: [[t, dx, dy], ...]          walk/run along a path (px from x, y); legs and arms swing while moving
+   talk: true                        the mouth moves on the narration's words (or talk: [from, to] seconds)
+   still: true                       no idle motion (props, photos, posters) */
+const NUM = ["armL", "armR", "foreL", "foreR", "legL", "legR", "head", "lean"];
+const hashStr = (v) => { let h = 7; for (const c of String(typeof v === "string" ? v : JSON.stringify(v))) h = (h * 31 + c.charCodeAt(0)) % 9973; return h; };
+function poseAt(pose, extra, lt) {
+  const base = Object.assign({}, POSE[pose] || {}, extra);
+  const keys = (extra.act || []).map(([t, p]) => [t, Object.assign({}, POSE.stand, typeof p === "string" ? POSE[p] || {} : p)]);
+  if (!keys.length) return base;
+  let a = keys[0], b = keys[0];
+  for (const k of keys) { if (k[0] <= lt) a = k; if (k[0] >= lt) { b = k; break; } b = k; }
+  const span = Math.min(.35, Math.max(b[0] - a[0], .001)), u = b === a ? 1 : ease((lt - (b[0] - span)) / span);
+  const out = Object.assign({}, base, u < .5 ? a[1] : b[1]);
+  for (const f of NUM) { const va = a[1][f] !== undefined ? a[1][f] : base[f] || 0, vb = b[1][f] !== undefined ? b[1][f] : base[f] || 0; out[f] = va + (vb - va) * u; }
+  return out;
+}
+function pathAt(move, lt) {
+  if (!move || !move.length) return [0, 0, 0];
+  let a = move[0], b = move[move.length - 1];
+  for (let i = 0; i + 1 < move.length; i++) if (lt >= move[i][0] && lt <= move[i + 1][0]) { a = move[i]; b = move[i + 1]; break; }
+  if (lt <= move[0][0]) return [move[0][1], move[0][2], 0];
+  if (lt >= b[0] && b === move[move.length - 1]) return [b[1], b[2], 0];
+  const u = clamp((lt - a[0]) / Math.max(b[0] - a[0], .001), 0, 1), e = ease(u);
+  const sp = Math.hypot(b[1] - a[1], b[2] - a[2]) / Math.max(b[0] - a[0], .001);
+  return [a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e, u > 0 && u < 1 ? sp : 0];
+}
+function speaking(t) { return WORDS.some((w) => t >= w[0] && t < w[1]) && Math.floor(t * 9) % 2 === 0; }
+const P = (who, pose, x, y, s = 1, extra = {}, flip = false) => {
+  const lt = SHOT_LT, t = NOW_T, seed = hashStr(who) + Math.round(x) * 7, ph = seed % 100 / 16;
+  const p = poseAt(pose, extra, lt);
+  const [dx, dy, speed] = pathAt(extra.move, lt);
+  let breath = 1, sway = 0, bob = 0;
+  if (!extra.still) {
+    breath = 1 + .011 * Math.sin(t * 2.3 + ph);
+    sway = .9 * Math.sin(t * 1.1 + ph);
+    p.head = (p.head || 0) + 2.2 * Math.sin(t * 1.6 + ph * 1.7);
+    p.armL = (p.armL || 0) + 2.5 * Math.sin(t * 1.9 + ph); p.armR = (p.armR || 0) + 2.5 * Math.sin(t * 1.7 + ph + 1);
+    if (p.blink === undefined) p.blink = ((t * .31 + ph * .13) % 1) < .045;
+  }
+  if (speed > 5) {                         // walking or running: swing the legs and arms, bob the body
+    const run = speed > 420, f = (run ? 11 : 7.5), w = Math.sin(t * f);
+    p.legL = (p.legL || 0) + (run ? 30 : 20) * w; p.legR = (p.legR || 0) - (run ? 30 : 20) * w;
+    p.armL = (p.armL || 0) - (run ? 30 : 16) * w; p.armR = (p.armR || 0) + (run ? 30 : 16) * w;
+    p.lean = (p.lean || 0) + (run ? 10 : 3) * (Math.sign((extra.move[extra.move.length - 1][1] - extra.move[0][1]) || 1));
+    bob = -Math.abs(Math.sin(t * f)) * (run ? 18 : 9);
+  }
+  if (extra.talk && (extra.talk === true ? speaking(t) : t >= extra.talk[0] + EDL_START && t < extra.talk[1] + EDL_START && Math.floor(t * 9) % 2 === 0)) p.mouth = "talk";
+  return `<g transform="translate(${(x + dx).toFixed(1)} ${(y + dy + bob).toFixed(1)}) rotate(${sway.toFixed(2)}) scale(${flip ? -s : s} ${(s * breath).toFixed(4)})">${person(who, p)}</g>`;
+};
 
 const DEFS = `<defs>
  <radialGradient id="vig" cx="540" cy="900" r="1150" gradientUnits="userSpaceOnUse"><stop offset=".5" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#05030a" stop-opacity=".8"/></radialGradient>
@@ -322,13 +374,14 @@ const label = (x, y, text, size = 64, col = "#fff", rot = 0) => `<text x="${x}" 
 
 /* ---------- the frame loop (called by whatif.py) ---------- */
 const S = {};
-let EDL = [], CAPS = [], CAPTIONS = true;
-function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; }
+let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0;
+function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; }
 /* a Blender shot: its rendered frame (a data URL) under the scene's own overlay, if the story drew one */
 function seqFrame(url) { return url ? `<image href="${url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice"/>` : `<rect width="${W}" height="${H}" fill="#222"/>`; }
 function renderFrame(t, frameUrl) {
   const shot = EDL.find((e) => t >= e[1] && t < e[2]) || EDL[EDL.length - 1];
   const [name, a] = shot, lt = t - a, fn = S[name];
+  NOW_T = t; SHOT_LT = lt; SHOT_I = EDL.indexOf(shot); EDL_START = a;
   let svg = "";
   if (shot[3] === "blender") svg = seqFrame(frameUrl) + (fn ? fn(lt, t) : "");
   else if (fn) svg = fn(lt, t);

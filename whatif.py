@@ -288,7 +288,8 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
             cards = _cards(page, pkg, os.path.join(work, "cards")) if pkg["blender"] else {}
             seq = render_blender_shots(blender or find_blender(), pkg, edl, cards, os.path.join(work, "blender"), log,
                                        lambda v: on_progress(0.35 * v), should_cancel)
-            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": captions_on})
+            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": captions_on,
+                                                   "words": [[w[0], w[1]] for w in words]})
             import editor   # the encoder this ffmpeg and this PC have (Quick Sync, NVENC, OpenH264...)
             label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
             log(f"Encoding with {label}")
@@ -342,7 +343,8 @@ def grid(chrome, pkg, dst, work, blender=None, log=print):
         try:
             page = _page(browser, pkg, errors)
             cards = _cards(page, pkg, os.path.join(work, "cards")) if pkg["blender"] else {}
-            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": True})
+            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": True,
+                                                   "words": [[w[0], w[1]] for w in words]})
             for name, a, b, kind in edl:
                 t = a + (b - a) * 0.6
                 url = ""

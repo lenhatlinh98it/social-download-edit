@@ -34,6 +34,8 @@ complete package: meta.json, scenes.js, and blender/heliFly.py.
 
 ## Things that went wrong before
 
+- Static characters (the user's main complaint, 2026-12-01): every person in every shot needs an `act` (a pose change) or a `move` (walking in or out, stepping closer). Look for the verb in the narration and act it out: "catches you" → walks in and aims; "laughs" → leans back; "tosses the key" → throws, then turns and walks away.
+
 - Arms: `+` swings a limb out and up on both sides. Zombies reach with `shamble` (both arms to one side), or with
   arms up (150) against glass.
 - Night scenes: keep `dark()` at 0.15–0.45 over places with zombies or people in them, or the figures disappear.
