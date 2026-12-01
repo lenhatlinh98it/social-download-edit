@@ -97,6 +97,7 @@ Names you can use: `FRAMES`, `FPS`, `CARDS`, `bpy`, `math`, `random`, and from b
 | `cam, tgt = camera(lens)` | Camera plus look-at target. Call it after the cards. |
 | `key(obj, f, loc, rot)` | Keyframe. Loop `for f in range(1, FRAMES + 1)`. |
 | `shake(t, amp)` | Handheld wobble. |
+| `flipbook(names, loc, height, parent)`, `show(book, f, i)`, `move_book(book, f, loc)` | One person as several drawings (e.g. two stepping poses), switched per frame; place by the feet. |
 | Builders | `mesas()`, `dunes()`, `ice_field()`, `ocean()`, `rails()`, `train(cars)`, `car(color, old)`, `sailing_ship()`, `city_blocks()`, `big_top(loc)`: each returns a group to key along +x. |
 
 The shot is exactly as long as its words in the narration (the app passes FRAMES). Write the motion in terms of
