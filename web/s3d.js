@@ -1,9 +1,10 @@
 "use strict";
-/* Editor mode: 2D-3D (owner edition) - 2D cartoon people in 3D places, the camera always moving (three.js):
-   1. Gemini turns the narration into a storyboard (people, places, shots - each shot starts on its words),
-   2. render: AI Studio reads the narration, the shots are timed on its words, a headless Chrome draws the frames. */
+/* Editor mode: 2D-3D (owner edition) - WhatIf videos: flat cut-out cartoons drawn in SVG, a few shots in Blender.
+   1. paste or open a script package (Claude writes it in chat: the narration, the scenes, the shots),
+   2. render: AI Studio reads the narration, the shots are timed on its words, Blender renders the 3D shots and a
+      headless Chrome draws every frame. */
 
-const s3 = { ready: false, board: null, running: false, music: "none", musicFile: "", views: [], sets: {}, result: null };
+const s3 = { ready: false, pkg: null, running: false, music: "none", musicFile: "", result: null };
 
 function s3Opts() {
   return {
@@ -12,51 +13,19 @@ function s3Opts() {
   };
 }
 
-function s3ShotHtml(sh, i) {
-  const set = (s3.board.sets.find((x) => x.id === sh.set) || {});
-  const who = [...(sh.actors || []).map((a) => `${a.who} (${a.pose}, ${a.face})`),
-    ...(sh.items || []).map((it) => `object ${it.id}`)].join(" · ") || "nobody";
-  if (s3.board.manual) return `<div class="st-scene s3-shot s3-manual" data-i="${i}">
-    <span class="fidx">${i + 1}</span>
-    <input data-k="from" title="The shot starts on these words of the narration" value="${esc(sh.from)}">
-    <span class="muted s3-who" title="Hand-made shot: its camera and staging come from the package">${esc(sh.set)} · ${esc(who)}${sh.talk ? ` · ${esc(sh.talk)} talks` : ""}</span>
-  </div>`;
-  return `<div class="st-scene s3-shot" data-i="${i}">
-    <span class="fidx">${i + 1}</span>
-    <input data-k="from" title="The shot starts on these words of the narration" value="${esc(sh.from)}">
-    <select data-k="set" title="The place">${s3.board.sets.map((x) => `<option value="${esc(x.id)}"${x.id === sh.set ? " selected" : ""}>${esc(x.id)} · ${esc(x.type)} · ${esc(x.time)}</option>`).join("")}</select>
-    <select data-k="view" title="The kind of shot">${s3.views.map((v) => `<option${v === sh.view ? " selected" : ""}>${v}</option>`).join("")}</select>
-    <span class="muted s3-who" title="${esc(set.type || "")}">${esc(who)}${sh.talk ? ` · ${esc(sh.talk)} talks` : ""}</span>
-  </div>`;
-}
-
-function s3ItemHtml([id, it]) {
-  return `<div class="st-scene s3-item" data-id="${esc(id)}">
-    <span class="fidx" title="An object of the story: Gemini builds it in 3D">obj</span>
-    <b class="s3-item-id">${esc(id)}</b>
-    <textarea data-k="look" title="The object and its parts, in the state the story needs (Gemini builds it in 3D)">${esc(it.look)}</textarea>
-  </div>`;
-}
-
 function s3RenderShots() {
-  const items = Object.entries((s3.board && s3.board.items) || {});
-  $("#s3Shots").innerHTML = s3.board && s3.board.shots.length ? items.map(s3ItemHtml).join("") + s3.board.shots.map(s3ShotHtml).join("")
-    : emptyHtml("No storyboard yet", "Write the narration above and press “Make the storyboard”. You can change where each shot starts, its place and its kind.");
-}
-
-function s3ReadShot(row) {
-  const sh = s3.board.shots[Number(row.dataset.i)];
-  const v = (k) => row.querySelector(`[data-k="${k}"]`).value;
-  if (s3.board.manual) { sh.from = v("from").trim(); return; }
-  Object.assign(sh, { from: v("from").trim(), set: v("set"), view: v("view") });
+  const p = s3.pkg;
+  $("#s3Shots").innerHTML = p ? p.shots.map(([from, scene], i) => `<div class="st-scene s3-shot">
+    <span class="fidx">${i + 1}</span><span class="s3-from" title="The shot starts on these words">“${esc(from)}…”</span>
+    <span class="muted s3-who">${esc(scene)}${p.blender[scene] ? " · 3D (Blender)" : ""}</span></div>`).join("")
+    : emptyHtml("No script package yet", "Ask Claude for a WhatIf script package, then paste it above or open its .json file.");
 }
 
 function s3Render() {
   const busy = s3.running || state.busy;
   $("#s3Start").classList.toggle("hidden", s3.running);
   $("#s3Cancel").classList.toggle("hidden", !s3.running);
-  $("#s3Start").disabled = busy || !(s3.board && s3.board.shots.length);
-  $("#s3Plan").disabled = busy;
+  $("#s3Start").disabled = busy || !s3.pkg;
   $("#s3PkgUse").disabled = busy;
   $("#s3PkgOpen").disabled = busy;
   $$("#s3Music button").forEach((b) => b.classList.toggle("on", b.dataset.v === s3.music));
@@ -69,7 +38,6 @@ function s3Render() {
 async function s3Load() {
   const res = await api.s3d_state();
   if (!res.ok) return;
-  s3.views = res.views; s3.sets = res.sets;
   if (!s3.ready) {
     const o = res.opts;
     Object.assign(s3, { music: o.music, musicFile: o.musicFile || "", profile: o.profile });
@@ -85,7 +53,7 @@ async function s3Load() {
     ? `<option value="">Choose…</option>` + res.profiles.map((p) => `<option value="${esc(p.dir)}">${esc(p.name)}</option>`).join("")
     : `<option value="">Set the Chrome Portable folder in the Settings tab first</option>`;
   prof.value = res.profiles.some((p) => p.dir === keep) ? keep : "";
-  $("#s3Engine").textContent = res.gemini ? `Storyboard: Gemini · ${res.gemini} key${res.gemini > 1 ? "s" : ""}` : "Add a Gemini key in the Settings tab";
+  $("#s3Engine").textContent = res.blender ? "3D shots: Blender found" : "Blender not found: packages with 3D shots can't render";
   s3RenderShots();
   s3Render();
 }
@@ -109,12 +77,6 @@ function s3Finish(text, full) {
   s3Render();
 }
 
-$("#s3Plan").addEventListener("click", async () => {
-  const res = await api.s3d_plan($("#s3Script").value, s3Opts());
-  if (!res.ok) return toast("error", "Can't make the storyboard", res.error);
-  s3.running = true;
-  s3Start("Gemini is making the storyboard…");
-});
 function s3UsePackage(res) {
   if (!res.ok) return res.cancelled || toast("error", "Can't read the script package", res.error);
   const p = res.package;
@@ -124,19 +86,19 @@ function s3UsePackage(res) {
   if (p.voiceStyle) $("#s3VoiceStyle").value = p.voiceStyle;
   if (p.musicPrompt) $("#s3MusicPrompt").value = p.musicPrompt;
   $("#s3Pkg").value = "";
-  s3.board = p.board;
+  s3.pkg = p;
   s3RenderShots();
   s3Render();
   s3Save();
-  $("#s3Status").textContent = `Script package: ${p.board.shots.length} hand-made shots — render when ready`;
+  const n3 = p.shots.filter(([, sc]) => p.blender[sc]).length;
+  // Blender shots are Python scripts that run on this computer: say so, once per package
+  if (Object.keys(p.blender).length && !confirm(`This package has ${Object.keys(p.blender).length} Blender shot(s): Python scripts that run on this computer when you render.\n\nOnly use packages you made with Claude or otherwise trust. Load it?`)) {
+    s3.pkg = null; s3RenderShots(); s3Render(); return;
+  }
+  $("#s3Status").textContent = `Script package: ${p.shots.length} shots${n3 ? ` (${n3} in Blender)` : ""} — render when ready`;
 }
 $("#s3PkgUse").addEventListener("click", async () => s3UsePackage(await api.s3d_package($("#s3Pkg").value)));
 $("#s3PkgOpen").addEventListener("click", async () => s3UsePackage(await api.s3d_open_package()));
-$("#s3Shots").addEventListener("change", (e) => { const row = e.target.closest(".s3-shot"); if (row) s3ReadShot(row); });
-$("#s3Shots").addEventListener("input", (e) => {
-  const row = e.target.closest(".s3-item");
-  if (row && s3.board.items[row.dataset.id]) s3.board.items[row.dataset.id].look = e.target.value.trim();
-});
 $("#s3Music").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-v]");
   if (b) { s3.music = b.dataset.v; s3Render(); s3Save(); }
@@ -148,8 +110,7 @@ $("#s3MusicPick").addEventListener("click", async () => {
 ["#s3Profile", "#s3Voice", "#s3VoiceStyle", "#s3MusicPrompt", "#s3Captions"].forEach((id) => $(id).addEventListener("change", s3Save));
 
 $("#s3Start").addEventListener("click", async () => {
-  $$("#s3Shots .s3-shot").forEach(s3ReadShot);
-  const res = await api.s3d_render($("#s3Title").value, $("#s3Script").value, s3.board, s3Opts());
+  const res = await api.s3d_render($("#s3Title").value, $("#s3Script").value, s3.pkg, s3Opts());
   if (!res.ok) return toast("error", "Can't render", res.error);
   s3.running = true;
   s3Start("Starting…");
@@ -170,11 +131,6 @@ Object.assign(handlers, {
     const log = $("#s3Log");
     log.textContent += (log.textContent ? "\n" : "") + e.message;
     log.scrollTop = log.scrollHeight;
-  },
-  s3Plan: (e) => {
-    s3.board = e.board;
-    s3RenderShots();
-    s3Finish(`${e.board.shots.length} shots — check them, then render`, true);
   },
   s3Done: (e) => {
     s3.result = e;

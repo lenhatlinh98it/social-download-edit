@@ -987,17 +987,14 @@
           <div class="ed-stage glass list-stage st-stage">
             <div class="st-card st-grow">
               <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="s3Engine"></span></div>
-              <input id="s3Title" placeholder="Title of the video, e.g. Why the Second Draw Always Wins" spellcheck="false">
-              <textarea id="s3Script" rows="5" placeholder="Paste the narration, word for word (about 1 minute: 150-220 words). A strange story, then the twist, then the simple science behind it."></textarea>
               <div class="ed-actions st-plan-row">
-                <span class="muted st-hint">2D cartoon people in 3D places, the camera always moving. Gemini makes the storyboard: the people, the places and every shot (it starts on the words in “From”).</span>
-                <button class="btn primary sm" id="s3Plan">Make the storyboard</button>
-              </div>
-              <div class="ed-actions st-plan-row">
-                <textarea id="s3Pkg" rows="2" spellcheck="false" placeholder="…or paste a script package (JSON: script, voice, music, places, objects and every shot) — no Gemini needed"></textarea>
+                <textarea id="s3Pkg" rows="2" spellcheck="false" placeholder="Paste a WhatIf script package from Claude (JSON: the narration, voice, music, scenes and every shot)"></textarea>
                 <button class="btn ghost sm" id="s3PkgUse">Use package</button>
                 <button class="btn ghost sm" id="s3PkgOpen">Open file…</button>
               </div>
+              <span class="muted st-hint">Flat cut-out cartoons drawn shot by shot, a few action shots in 3D (Blender). The title and narration below come from the package; you can still fix a word before rendering.</span>
+              <input id="s3Title" placeholder="Title of the video" spellcheck="false">
+              <textarea id="s3Script" rows="4" placeholder="The narration, word for word (from the package)"></textarea>
               <div class="file-list" id="s3Shots"></div>
             </div>
             <div class="sc-log mono" id="s3Log"></div>
@@ -1018,7 +1015,7 @@
             </div>
             <div class="ed-group">
               <div class="ed-title">Video</div>
-              <label class="ed-check"><input type="checkbox" id="s3Captions" checked> Captions — one word at a time, in the middle</label>
+              <label class="ed-check"><input type="checkbox" id="s3Captions" checked> Captions — a few words at a time, low in the frame</label>
             </div>
             <div class="ed-group">
               <div class="track" id="s3Track"><div class="fill" id="s3Fill"></div></div>

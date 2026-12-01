@@ -41,12 +41,12 @@ except ImportError:
     smartcut = None
 try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome profile)
     import labs
-    import scene3d
+    import whatif
     import stickman
     import stock
     import story
 except ImportError:
-    labs = scene3d = stickman = stock = story = None
+    labs = whatif = stickman = stock = story = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -85,7 +85,7 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
-                "_stick_paint_task": "stickman", "_s3d_plan_task": "2d3d", "_s3d_render_task": "2d3d"}
+                "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
                 "_stick_character_task", "_s3d_render_task"}
@@ -2623,7 +2623,7 @@ class Api:
                       "motion": "simple", "captionPos": "bottom", "thumbnail": True, "paintStyle": "dark",
                       "flowAgent": True}
 
-    # ---------- 2D-3D: 2D cartoon people in 3D places, the camera always moving (scene3d, three.js) ----------
+    # ---------- 2D-3D: WhatIf videos, flat cut-out cartoons in SVG with a few Blender shots (whatif.py) ----------
     S3D_DEFAULTS = {"profile": "", "voice": "Mako", "voiceStyle": "Energetic, playful YouTube Shorts storyteller: "
                     "fast-paced and punchy, a little cheeky, short pauses only, keeps the momentum, never slow or sleepy.",
                     "music": "none", "musicPrompt": "Instrumental only, no vocals. Light, quirky background music for a "
@@ -2634,7 +2634,7 @@ class Api:
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "2D-3D")
 
     def s3d_state(self):
-        if not scene3d:
+        if not whatif:
             return {"ok": False, "error": "Not available in this edition."}
         s = load_settings()
         root = s.get("ttChromeRoot") or ""
@@ -2643,8 +2643,7 @@ class Api:
         except (OSError, ValueError, tiktok.PostError):
             profiles = []
         return {"ok": True, "opts": {**self.S3D_DEFAULTS, **(s.get("s3d") or {})}, "profiles": profiles,
-                "chromeRoot": bool(root), "gemini": len(gemini_keys(s)), "views": scene3d.VIEWS,
-                "sets": scene3d.SETS}
+                "chromeRoot": bool(root), "blender": bool(whatif.find_blender())}
 
     def s3d_save(self, opts):
         save_setting("s3d", {**self.S3D_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.S3D_DEFAULTS}})
@@ -2659,30 +2658,12 @@ class Api:
             self._emit("s3Log", message=message)
         return progress, log
 
-    def s3d_plan(self, script, opts):
-        if not scene3d:
-            return {"ok": False, "error": "Not available in this edition."}
-        self.s3d_save(opts)
-        if len((script or "").split()) < 5:
-            return {"ok": False, "error": "Paste the script first (the narration, word for word)."}
-        if not hashtags.key_list(gemini_keys()):
-            return {"ok": False, "error": "The storyboard needs a Gemini key - add one in the Settings tab."}
-        if not self._run(self._s3d_plan_task, script.strip()):
-            return {"ok": False, "error": "Another task is running."}
-        return {"ok": True}
-
-    def _s3d_plan_task(self, script):
-        progress, log = self._s3d_logger()
-        progress("Gemini is making the storyboard…", None)
-        board = scene3d.plan(script, gemini_keys(), log)
-        self._emit("s3Plan", board=board)
-
     def s3d_package(self, text):
-        """A script package pasted or opened in the 2D-3D tab: the storyboard is used as written (no Gemini)."""
-        if not scene3d:
+        """A WhatIf script package pasted or opened in the 2D-3D tab (written by Claude: scenes, shots, Blender shots)."""
+        if not whatif:
             return {"ok": False, "error": "Not available in this edition."}
         try:
-            return {"ok": True, "package": scene3d.load_package(text)}
+            return {"ok": True, "package": whatif.load_package(text)}
         except ValueError as ex:
             return {"ok": False, "error": str(ex)}
 
@@ -2696,26 +2677,26 @@ class Api:
         except OSError as ex:
             return {"ok": False, "error": str(ex)}
 
-    def s3d_render(self, title, script, board, opts):
-        if not scene3d:
+    def s3d_render(self, title, script, pkg, opts):
+        if not whatif:
             return {"ok": False, "error": "Not available in this edition."}
         opts = {**self.S3D_DEFAULTS, **(opts or {})}
         self.s3d_save(opts)
-        if not board or not board.get("shots"):
-            return {"ok": False, "error": "Make the storyboard first (step 1)."}
+        if not pkg or pkg.get("kind") != "whatif":
+            return {"ok": False, "error": "Paste or open a script package first."}
         if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
             return {"ok": False, "error": "Choose the music file, or pick another music option."}
         try:
             self._story_profile(opts)
         except RuntimeError as ex:
             return {"ok": False, "error": str(ex)}
-        if not self._run(self._s3d_render_task, (title or "").strip() or "2D-3D", script.strip(), board, opts):
+        if not self._run(self._s3d_render_task, (title or "").strip() or "2D-3D", script.strip(), pkg, opts):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
-    def _s3d_render_task(self, title, script, board, opts):
+    def _s3d_render_task(self, title, script, pkg, opts):
         """AI Studio reads the script (Flow Music makes the music), Whisper times the words, every shot starts at
-        its words, and the headless Chrome draws the frames."""
+        its words, Blender renders the 3D shots and the headless Chrome draws every frame."""
         self._edit_cancel.clear()
         cancel = self._edit_cancel.is_set
         progress, log = self._s3d_logger()
@@ -2753,38 +2734,23 @@ class Api:
                 if need_music:
                     progress("Making the background music in Flow Music…", 0.25)
                     s.music(opts["musicPrompt"], music)
-        self._s3d_items(board, old, opts, progress, log)
+        pkg = dict(pkg, script=script)
         with open(pj, "w", encoding="utf-8") as f:
             json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
-                       "musicPrompt": opts["musicPrompt"], "board": board}, f, ensure_ascii=False, indent=1)
+                       "musicPrompt": opts["musicPrompt"], "package": pkg}, f, ensure_ascii=False, indent=1)
         progress("Timing the shots on the narration…", 0.3)
         _, words = self._stick_words(voice, log)
-        spec, duration = scene3d.timed_spec(board, words)
-        log(f"{len(spec['shots'])} shots over {duration:.1f} s")
-        if board.get("manual"):   # a script package: the captions spelled as the script is written
-            words = scene3d.spell_words(words, script)
-        ass = scene3d.write_captions(os.path.join(folder, "captions.ass"), words) if opts["captions"] else None
+        words = whatif.spell_words(words, script)
         dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
         root, _ = self._story_profile(opts)
-        scene3d.render(scene3d.chrome_exe(root), ffmpeg, spec, dst, duration, voice=voice, music=music, ass=ass,
-                       on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v), should_cancel=cancel, log=log)
+        duration = whatif.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
+                                 work=os.path.join(folder, "_work"), captions_on=opts["captions"],
+                                 on_progress=lambda v: progress("Rendering the 3D shots in Blender…" if v < 0.35 else "Drawing the frames…",
+                                                                0.35 + 0.65 * v),
+                                 should_cancel=cancel, log=log)
         self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
         self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
-
-    def _s3d_items(self, board, old, opts, progress, log):
-        """Gemini writes a 3D model for each of the story's objects (checked in the headless Chrome); a model is
-        kept from the last render while the object's description and height stay the same."""
-        before = (old.get("board") or {}).get("items") or {}
-        for iid, it in (board.get("items") or {}).items():
-            was = before.get(iid) or {}
-            if not it.get("code") and was.get("code") and was.get("look") == it["look"] and was.get("h") == it["h"]                     and was.get("lib") == scene3d.LIB_VERSION:
-                it["code"], it["lib"] = was["code"], was["lib"]
-        if any(not it.get("code") for it in (board.get("items") or {}).values()):
-            progress("Building the story's objects in 3D…", 0.27)
-            root, _ = self._story_profile(opts)
-            scene3d.build_objects(board, gemini_keys(), scene3d.chrome_exe(root), log,
-                                  missing_path=os.path.join(self._s3d_root(), "missing-objects.json"))
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")
