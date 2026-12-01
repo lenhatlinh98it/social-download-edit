@@ -2623,7 +2623,7 @@ class Api:
                       "motion": "simple", "captionPos": "bottom", "thumbnail": True, "paintStyle": "dark",
                       "flowAgent": True}
 
-    # ---------- 2D-3D: WhatIf videos, flat cut-out cartoons in SVG with a few Blender shots (whatif.py) ----------
+    # ---------- 2D-3D: WhatIf videos, flat cut-out cartoons drawn in SVG (whatif.py) ----------
     S3D_DEFAULTS = {"profile": "", "voice": "Mako", "voiceStyle": "Energetic, playful YouTube Shorts storyteller: "
                     "fast-paced and punchy, a little cheeky, short pauses only, keeps the momentum, never slow or sleepy.",
                     "music": "none", "musicPrompt": "Instrumental only, no vocals. Light, quirky background music for a "
@@ -2643,7 +2643,7 @@ class Api:
         except (OSError, ValueError, tiktok.PostError):
             profiles = []
         return {"ok": True, "opts": {**self.S3D_DEFAULTS, **(s.get("s3d") or {})}, "profiles": profiles,
-                "chromeRoot": bool(root), "blender": bool(whatif.find_blender())}
+                "chromeRoot": bool(root)}
 
     def s3d_save(self, opts):
         save_setting("s3d", {**self.S3D_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.S3D_DEFAULTS}})
@@ -2659,7 +2659,7 @@ class Api:
         return progress, log
 
     def s3d_package(self, text):
-        """A WhatIf script package pasted or opened in the 2D-3D tab (written by Claude: scenes, shots, Blender shots)."""
+        """A WhatIf script package pasted or opened in the 2D-3D tab (written by Claude: scenes and shots)."""
         if not whatif:
             return {"ok": False, "error": "Not available in this edition."}
         try:
@@ -2696,7 +2696,7 @@ class Api:
 
     def _s3d_render_task(self, title, script, pkg, opts):
         """AI Studio reads the script (Flow Music makes the music), Whisper times the words, every shot starts at
-        its words, Blender renders the 3D shots and the headless Chrome draws every frame."""
+        its words, and the headless Chrome draws every frame."""
         self._edit_cancel.clear()
         cancel = self._edit_cancel.is_set
         progress, log = self._s3d_logger()
@@ -2745,8 +2745,7 @@ class Api:
         root, _ = self._story_profile(opts)
         duration = whatif.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
                                  work=os.path.join(folder, "_work"), captions_on=opts["captions"],
-                                 on_progress=lambda v: progress("Rendering the 3D shots in Blender…" if v < 0.35 else "Drawing the frames…",
-                                                                0.35 + 0.65 * v),
+                                 on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v),
                                  should_cancel=cancel, log=log)
         self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")

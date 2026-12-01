@@ -1,18 +1,16 @@
 # WhatIf script packages (the 2D-3D tab)
 
-A WhatIf video is a ~60–80 s, 9:16 short. It is drawn as flat cut-out cartoons in SVG (most shots), with 1–3 action
-shots rendered in Blender. Claude writes the whole story in chat as a **script package**. The user then pastes it into
+A WhatIf video is a ~60–80 s, 9:16 short. Every shot is drawn as flat cut-out cartoons in SVG (no 3D: the
+Blender shots were dropped on 2026-12-01 because they looked worse than the 2D ones). Claude writes the whole story in chat as a **script package**. The user then pastes it into
 the 2D-3D tab, or opens the `.json` file. The app voices the narration (AI Studio) and makes the music (Flow Music).
-It times the words with Whisper and cuts each shot on its words. It renders the Blender shots and draws every frame in
-a headless Chrome.
+It times the words with Whisper and cuts each shot on its words. It draws every frame in a headless Chrome.
 
 ## Authoring: a folder, packed to JSON
 
 ```
 story/
-  meta.json      title, script, voice, voiceStyle, musicPrompt, shots, cards
-  scenes.js      S.<scene> = (lt, t) => "<svg markup>"   one function per drawn shot
-  blender/<scene>.py                                      one script per 3D shot (the file name is the scene)
+  meta.json      title, script, voice, voiceStyle, musicPrompt, shots
+  scenes.js      S.<scene> = (lt, t) => "<svg markup>"   one function per shot
 ```
 
 ```
@@ -29,15 +27,14 @@ python whatif.py check story.json grid.jpg      # one frame per shot (narration 
   "voice": "Mako",
   "voiceStyle": "how it reads",
   "musicPrompt": "Instrumental only, no vocals. ...",
-  "shots": [["It's nine at", "storeWide"], ["A helicopter swings", "heliFly"]],
-  "cards": {"jake": {"who": "jake", "pose": "cheer"}}
+  "shots": [["It's nine at", "storeWide"], ["A helicopter swings", "heliFly"]]
 }
 ```
 
 - `shots`: `[words, scene]`. Each shot starts on its words, which must appear in the script in order. 3–4 words is
   enough. Cut on sentence starts. Aim for 2.5–3.5 s per shot (≈ 25 shots for 75 s). Split long sentences.
-- A scene is either drawn (`S.<scene>` in scenes.js) or a Blender shot (`blender/<scene>.py`).
-- `cards`: the people the Blender shots stand on cards. The value is `{who, pose, extra}` (as in `P()` below).
+- Every scene is drawn in scenes.js (`S.<scene>`). Action beats (a chase, a fly-over, a crash) are 2D too: move the
+  set and the people across the frame, add `speedLines`, `shake`, a fast push-in.
 
 ## scenes.js: the drawn shots
 
@@ -77,31 +74,6 @@ S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
 | Looks extras | `hat: cowboy\|tricorn\|bandana\|flatcap\|fedora\|beret\|tophat\|helmet\|captain\|chef\|crown` (+ `hatColor`), `beard: full\|stubble\|mustache\|goatee`, `hairStyle: long`, `kid: true, headScale: 1.45`, `dress`, `coatLong`. Poses also: `aim handsUp think sit fall sneak` |
 
 New places go in the story's scenes.js as functions, like the sets above. If one proves reusable, move it to kit.js.
-
-## blender/<scene>.py: the 3D shots
-
-Use these for the action beats only: a chase, a fly-over, a crash, the camera moving through space. Before the script
-runs, the runner sets up an empty Eevee 9:16 scene. Render scale is 0.5 (≈2.4 s a frame on this PC: a 5 s shot ≈ 6 min). Ink lines are added after.
-
-Names you can use: `FRAMES`, `FPS`, `CARDS`, `bpy`, `math`, `random`, and from bkit.py:
-
-| Helper | What it does |
-|---|---|
-| `fog(color, near, far)` | Distance fade. Call it first. |
-| `sky(bottom, top, mid, strength)` | Gradient sky. |
-| `sun(energy, pitch, yaw, color)` | Sun light. |
-| `lamp(loc, color, energy)` | Point light. |
-| `ground(color, size)`, `box(color, loc, size, rot, parent, glow)`, `cyl(color, loc, r, h, ...)`, `ball(color, loc, r, ...)`, `cone(...)` | Toon-shaded primitives. Z is up, in metres. `glow` makes an emissive part (windows, lamps). |
-| `group(name, loc)` | An empty to parent moving parts to. |
-| `card(name, loc, height)` | A person from `cards`, standing at loc and facing the camera. |
-| `cam, tgt = camera(lens)` | Camera plus look-at target. Call it after the cards. |
-| `key(obj, f, loc, rot)` | Keyframe. Loop `for f in range(1, FRAMES + 1)`. |
-| `shake(t, amp)` | Handheld wobble. |
-| `flipbook(names, loc, height, parent)`, `show(book, f, i)`, `move_book(book, f, loc)` | One person as several drawings (e.g. two stepping poses), switched per frame; place by the feet. |
-| Builders | `mesas()`, `dunes()`, `ice_field()`, `ocean()`, `rails()`, `train(cars)`, `car(color, old)`, `sailing_ship()`, `city_blocks()`, `big_top(loc)`: each returns a group to key along +x. |
-
-The shot is exactly as long as its words in the narration (the app passes FRAMES). Write the motion in terms of
-`u = (f - 1) / (FRAMES - 1)`. Example: `story/blender/heliFly.py` in the supermarket package.
 
 ## Story format (what the user wants)
 

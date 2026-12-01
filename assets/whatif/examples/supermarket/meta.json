@@ -105,19 +105,5 @@
    "It doesn't say",
    "helpHello"
   ]
- ],
- "cards": {
-  "you": {
-   "who": "you",
-   "pose": "wave"
-  },
-  "jake": {
-   "who": "jake",
-   "pose": "cheer"
-  },
-  "mia": {
-   "who": "mia",
-   "pose": "wave"
-  }
- }
+ ]
 }
