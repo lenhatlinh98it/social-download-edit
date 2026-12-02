@@ -1475,15 +1475,17 @@ class Api:
         return self.tt_state()
 
     def tt_hashtags(self, caption, country):
-        """{ok, caption, tags}: the caption with 5 viral hashtags for the TikTok account's country at its end."""
+        """{ok, caption, title, tags}: a new title written for the TikTok account's country (not the downloaded
+        video's own title) with 5 viral hashtags at its end. Keeps the old title when Gemini gives no new one."""
         settings = load_settings()
         title = hashtags.append(caption, [])  # the title without hashtags added before
         try:
-            tags = hashtags.generate(title, country, gemini_keys(settings), settings.get("hashtagPrompt") or "",
-                                     lambda m: self._log("info", "tiktok", m))
+            new_title, tags = hashtags.generate(title, country, gemini_keys(settings),
+                                                settings.get("hashtagPrompt") or "",
+                                                lambda m: self._log("info", "tiktok", m))
         except hashtags.HashtagError as ex:
             return {"ok": False, "error": str(ex)}
-        return {"ok": True, "tags": tags, "caption": hashtags.append(caption, tags)}
+        return {"ok": True, "title": new_title, "tags": tags, "caption": hashtags.append(new_title or caption, tags)}
 
     def tt_hashtag_settings(self, key=None, prompt=None, remove=None):
         """Read, or change when given: `key` adds Gemini key(s) (several separated by new lines, spaces or commas),
@@ -1734,6 +1736,20 @@ class Api:
         if not files:
             return {"ok": False, "error": "File not found."}
         return {"ok": True, **files[0], "files": files}
+
+    def editor_pick_texture(self, path=None):
+        """A texture for the whole video: a video (looped) or an image (file dialog when no path)."""
+        if not path:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+                "Videos and images (*.mp4;*.mov;*.webm;*.mkv;*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            path = picked[0]
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "File not found."}
+        still = os.path.splitext(path)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+        return {"ok": True, "path": path, "name": os.path.basename(path), "url": self._media.url_for(path),
+                "still": still}
 
     def list_fonts(self):
         """Installed TrueType/OpenType fonts (one entry per face) with a URL so the preview can load the same file."""

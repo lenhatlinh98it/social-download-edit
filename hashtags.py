@@ -1,5 +1,5 @@
-"""5 viral TikTok hashtags for a video title and the market of the TikTok account, from Google's Gemini API
-(free key from Google AI Studio). Standard library only."""
+"""A new title and 5 viral TikTok hashtags for a video, for the market of the TikTok account, from Google's Gemini
+(the grabber-hashtags skill, then the API with a free key from Google AI Studio). Standard library only."""
 import json
 import re
 import urllib.error
@@ -14,11 +14,14 @@ MARKETS = {"JP": "Japan", "US": "the United States", "KR": "South Korea", "VN": 
            "DE": "Germany", "FR": "France", "TW": "Taiwan", "TH": "Thailand", "ID": "Indonesia", "PH": "the Philippines",
            "MY": "Malaysia", "SG": "Singapore", "CA": "Canada", "AU": "Australia", "BR": "Brazil", "MX": "Mexico"}
 DEFAULT_PROMPT = (
-    "I will send you a video title. Research and send me 5 hashtags for a TikTok video on that topic. "
-    "The hashtags must be widely used and viral, not too niche. The video is for the {market} market: use the "
-    "hashtags TikTok users in {market} actually use, in their language.\n"
-    "Answer with only the 5 hashtags on one line, separated by spaces.\n\n"
-    "Video title: {title}")
+    "I will send you the title of a video downloaded from YouTube. It is reposted on TikTok for the {market} market.\n"
+    "1. Write a NEW short, catchy TikTok title for it (at most 80 characters) in the language TikTok users in "
+    "{market} use. Do not copy or translate the old title word for word: rewrite it as a hook that makes people "
+    "watch. No hashtags in the title.\n"
+    "2. Pick 5 hashtags for it that are widely used and viral in {market}, not too niche, in their language.\n"
+    "Answer with exactly two lines: the new title on line 1, the 5 hashtags separated by spaces on line 2. "
+    "Nothing else.\n\n"
+    "Old title: {title}")
 
 
 class HashtagError(Exception):
@@ -90,8 +93,20 @@ def parse(text, n=5):
     return tags[:n]
 
 
+def parse_title(text):
+    """The new title in Gemini's answer: the first line that is not just hashtags ("" when there is none)."""
+    for line in (text or "").splitlines():
+        line = re.sub(r"#[^\s#]+", "", line).strip()
+        line = re.sub(r"^(?:\*\*)?(?:new\s+)?(?:tiktok\s+)?title\s*[:：]\s*(?:\*\*)?", "", line, flags=re.I)
+        line = line.strip().strip("*").strip().strip('"“”「」').strip()
+        if line and not re.fullmatch(r"(?:\d+[.)]\s*)?(?:hashtags?)?\s*[:：]?", line, re.I):
+            return re.sub(r"^\d+[.)]\s*", "", line)
+    return ""
+
+
 def generate(title, country, keys, template="", log=None):
-    """5 hashtags for `title` on a TikTok account in `country` (JP, US…). `keys`: one Gemini key or several - when
+    """(new title, 5 hashtags) for a video titled `title` on a TikTok account in `country` (JP, US…). The new title
+    is "" when Gemini gave none (a custom prompt asking for hashtags only). `keys`: one Gemini key or several - when
     one is out of free requests or refused, the next one is used."""
     import gemini_web
     keys = key_list(keys)
@@ -103,11 +118,12 @@ def generate(title, country, keys, template="", log=None):
     template = template or DEFAULT_PROMPT
     prompt = template.replace("{market}", market).replace("{country}", (country or "").upper())
     prompt = prompt.replace("{title}", title.strip()) if "{title}" in template else f"{prompt}\n\n{title.strip()}"
-    tags = parse(gemini_web.ask("hashtags", prompt, log=log or (lambda _m: None)))
+    answer = gemini_web.ask("hashtags", prompt, log=log or (lambda _m: None))
+    tags = parse(answer)
     if tags:
         if log:
-            log(f"Hashtags from the Gemini skill: {' '.join(tags)}")
-        return tags
+            log(f"Title and hashtags from the Gemini skill: {parse_title(answer)} {' '.join(tags)}")
+        return parse_title(answer), tags
     if not keys:
         raise HashtagError("The Gemini skill did not give hashtags and there is no Gemini API key in the Settings tab.")
     last, codes, refused = None, [], set()
@@ -133,13 +149,14 @@ def generate(title, country, keys, template="", log=None):
         except (OSError, ValueError) as ex:
             last = f"{model} with {name}: {type(ex).__name__}"
             continue
-        tags = parse(list(_texts(answer))[-1] if list(_texts(answer)) else "")
+        text = list(_texts(answer))[-1] if list(_texts(answer)) else ""
+        tags = parse(text)
         if tags:
             worked(i)
             if log:
-                log(f"Hashtags from {model}" + (f" ({name})" if len(keys) > 1 else "") +
-                    (" with Google Search" if search else "") + f": {' '.join(tags)}")
-            return tags
+                log(f"Title and hashtags from {model}" + (f" ({name})" if len(keys) > 1 else "") +
+                    (" with Google Search" if search else "") + f": {parse_title(text)} {' '.join(tags)}")
+            return parse_title(text), tags
         last = f"{model}: no hashtags in the answer"
     if len(refused) == len(keys):
         raise HashtagError("The Gemini API key was refused - check it in the Settings tab." if len(keys) == 1 else

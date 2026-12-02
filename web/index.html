@@ -271,7 +271,7 @@
         <div class="tt-list" id="ttProfiles"></div>
         <div class="saved-head">
           <h2>Hashtags</h2>
-          <span class="muted"># Hashtags in the post dialog asks Google Gemini for 5 viral hashtags in the profile's country. The key is free:
+          <span class="muted"># Hashtags in the post dialog asks Google Gemini for a new title and 5 viral hashtags in the profile's country. The key is free:
             <a href="#" id="ttGeminiLink">Google AI Studio → Get API key</a>.</span>
         </div>
         <div class="tt-bar glass tt-tags">
@@ -457,6 +457,28 @@
               <div class="ed-actions">
                 <button class="btn ghost sm" id="edCompare" title="Hold to see the original colors">Hold to compare</button>
                 <button class="btn ghost sm" id="colorReset">Reset color</button>
+              </div>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Texture</div>
+              <div class="chips" id="texChips">
+                <button data-k="" class="on">None</button><button data-k="grain">Film grain</button><button data-k="vhs">VHS</button>
+                <button data-k="oldfilm">Old film</button><button data-k="lightleak">Light leak</button><button data-k="scanlines">Scanlines</button>
+                <button data-k="file" title="Your own texture: a dust, light leak or film overlay video, or an image">From file…</button>
+              </div>
+              <div id="texCtl" hidden>
+                <div class="sliders">
+                  <div class="slider-row"><span>Strength</span><input type="range" id="texStrength" min="5" max="100" step="5" value="50"><b class="mono" id="texStrengthVal">50%</b></div>
+                </div>
+                <div id="texFileRow" hidden>
+                  <div class="ed-actions"><button class="btn ghost sm" id="texPick">Choose file…</button><span class="ed-hint" id="texName"></span></div>
+                  <div class="ed-title">Blend</div>
+                  <div class="chips" id="texBlend">
+                    <button data-b="screen" class="on">Screen</button><button data-b="overlay">Overlay</button><button data-b="multiply">Multiply</button>
+                    <button data-b="softlight">Soft light</button><button data-b="normal">Normal</button>
+                  </div>
+                </div>
+                <span class="ed-hint">The preview is close; the exported video is exact.</span>
               </div>
             </div>
             <div class="ed-group">
@@ -1177,7 +1199,7 @@
       </div>
       <div class="field grow">
         <div class="cap-head"><label for="ttCaption">Title / caption</label>
-          <button type="button" class="btn ghost sm" id="ttTags" title="Add 5 viral hashtags for this profile's country (Gemini)"># Hashtags</button></div>
+          <button type="button" class="btn ghost sm" id="ttTags" title="Write a new title and add 5 viral hashtags for this profile's country (Gemini)"># Hashtags</button></div>
         <textarea id="ttCaption" rows="4" maxlength="4000" spellcheck="false" placeholder="Caption, #hashtags…"></textarea>
       </div>
       <label class="ed-check"><input type="checkbox" id="ttSchedule"> Schedule</label>
@@ -1219,7 +1241,7 @@
         <span class="ttm-plan" id="ttmPlan"></span>
       </div>
       <div class="cap-head"><span class="muted" id="ttmTagsNote"></span>
-        <button type="button" class="btn ghost sm" id="ttmTags" title="Add 5 viral hashtags to every caption, for this profile's country (Gemini)"># Hashtags for all</button></div>
+        <button type="button" class="btn ghost sm" id="ttmTags" title="Write a new title with 5 viral hashtags for every caption, for this profile's country (Gemini)"># Hashtags for all</button></div>
       <div class="ttm-rows" id="ttmRows"></div>
       <label class="ed-check"><input type="checkbox" id="ttmReview" checked> Stop before Post — fill every video in its own tab, I'll check them and press Post myself</label>
       <div class="muted ttm-note">The VPN is checked once, then the videos are uploaded one after another, each in a new tab of the profile.</div>

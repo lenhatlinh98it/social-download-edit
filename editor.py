@@ -17,6 +17,9 @@ Edit spec (all coordinates in the *rotated* frame, i.e. after rotation is applie
                  "box": bool, "boxColor", "boxOpacity", "x": 0..1, "y": 0..1}],   # drawn over the images
       "images": [{"path", "size": % of width, "opacity", "x": 0..1, "y": 0..1,   # in order, bottom to top
                   "cx", "cy": its centre, 0..1 of the frame - beyond it too (used instead of x, y when set)}],
+      "texture": {"kind": "grain" | "vhs" | "oldfilm" | "lightleak" | "scanlines" | "file", "strength": 0..100,
+                  "path": video or image (kind "file", looped), "blend": "screen" | "overlay" | "multiply" |
+                  "softlight" | "normal"},   # over the picture, under the images and texts
       (older specs have one "text" / "logo" instead)
       "stripMetadata": bool,
     }
@@ -284,10 +287,71 @@ def spec_images(spec):
     return spec.get("images") or ([spec["logo"]] if spec.get("logo") else [])
 
 
-def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files=None, image_inputs=None):
-    """Full filter graph: geometry -> color -> images -> texts -> speed -> fades -> pixel format (+ audio).
-    `text_files`: [(text, {"font", "text"})]; `image_inputs`: [(input index, image)].
-    Returns (graph, vlabel, alabel, size, out_len)."""
+TEXTURES = ("grain", "vhs", "oldfilm", "lightleak", "scanlines", "file")
+BLENDS = ("screen", "overlay", "multiply", "softlight", "normal")
+
+
+def spec_texture(spec):
+    """The texture to put on the video, or None: {"kind", "strength" 0..1, "path", "blend"}."""
+    tex = spec.get("texture") or {}
+    kind = tex.get("kind")
+    strength = min(max(float(tex.get("strength", 50) or 0), 0), 100) / 100
+    if kind not in TEXTURES or strength <= 0:
+        return None
+    if kind == "file" and not (tex.get("path") and os.path.isfile(tex["path"])):
+        return None
+    blend = tex.get("blend") if tex.get("blend") in BLENDS else "screen"
+    return {"kind": kind, "strength": strength, "path": tex.get("path"), "blend": blend}
+
+
+def texture_graph(tex, vlabel, ow, oh, fps, length, file_index=None):
+    """Filter graph text that puts `tex` (from spec_texture) over `vlabel`; returns (graph, new label)."""
+    s = tex["strength"]
+    gap = max(4, round(oh / 240))  # thick enough to survive a player scaling the video down
+    lines = f"drawgrid=w=iw:h={gap}:t={gap // 2}:c=black@{{a:.3f}}"
+    kind = tex["kind"]
+    if kind == "grain":
+        chain = [f"noise=alls={round(12 + 45 * s)}:allf=t+u"]
+    elif kind == "scanlines":
+        chain = [lines.format(a=0.12 + 0.45 * s)]
+    elif kind == "vhs":
+        k = max(2, round(ow * 0.004 * (0.5 + s)))
+        chain = [f"rgbashift=rh={-k}:bh={k}:edge=smear", f"noise=alls={round(5 + 18 * s)}:allf=t+u",
+                 f"hue=s={1 + 0.3 * s:.3f}", f"gblur=sigma={0.3 + 0.9 * s:.2f}",
+                 lines.format(a=0.08 + 0.25 * s)]
+    elif kind == "oldfilm":
+        m = lambda keep, sep: f"{(1 - s) * keep + s * sep:.3f}"  # noqa: E731 - identity mixed with sepia
+        sepia = (f"colorchannelmixer=rr={m(1, .393)}:rg={m(0, .769)}:rb={m(0, .189)}:"
+                 f"gr={m(0, .349)}:gg={m(1, .686)}:gb={m(0, .168)}:br={m(0, .272)}:bg={m(0, .534)}:bb={m(1, .131)}")
+        chain = [sepia, f"noise=alls={round(8 + 22 * s)}:allf=t+u",
+                 f"drawbox=x='iw*mod(t*18.5410,1)':y=0:w={max(1, ow // 540)}:h=ih:"
+                 f"color=white@{0.15 + 0.35 * s:.3f}:t=fill:enable='lt(mod(n,6),2)'",
+                 f"vignette=angle={0.3 + 0.4 * s:.3f}"]
+    else:
+        chain = None
+    if chain:
+        return f";{vlabel}{','.join(chain)}[vtex]", "[vtex]"
+
+    graph = ""
+    if kind == "lightleak":  # a warm glow drifting across the frame, made small and scaled up (cheap and smooth)
+        blob = "exp(-(pow(X-W*(0.5+0.45*sin(T*0.55)),2)+pow(Y-H*(0.35+0.25*sin(T*0.31+1)),2))/(2*pow(W*0.32,2)))"
+        graph += (f";color=c=black:s=48x86:r={fps or 30:.3f}:d={length + 1:.3f},format=gbrp,"
+                  f"geq=r='255*{blob}':g='130*{blob}':b='40*{blob}',scale={ow}:{oh},format=gbrp[texl]")
+        mode = "screen"
+    else:  # a file: scaled to fill the frame, looped by the input options
+        graph += (f";[{file_index}:v]scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
+                  f"fps={fps or 30:.3f},format=gbrp[texl]")
+        mode = tex["blend"]
+    graph += (f";{vlabel}format=gbrp[texb];[texb][texl]blend=all_mode={mode}:all_opacity={s:.3f}:shortest=1,"
+              f"format=yuv420p[vtex]")
+    return graph, "[vtex]"
+
+
+def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files=None, image_inputs=None,
+                texture_input=None):
+    """Full filter graph: geometry -> color -> texture -> images -> texts -> speed -> fades -> pixel format (+ audio).
+    `text_files`: [(text, {"font", "text"})]; `image_inputs`: [(input index, image)]; `texture_input`: the input
+    index of a texture file. Returns (graph, vlabel, alabel, size, out_len)."""
     graph, vlabel, (ow, oh) = build_geometry(info, spec, length)
     color = spec.get("color") or {}
     speed = min(max(float(spec.get("speed") or 1), 0.25), 4.0)
@@ -307,6 +371,10 @@ def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files
     if look:
         graph += f";{vlabel}{','.join(look)}[vlook]"
         vlabel = "[vlook]"
+    tex = spec_texture(spec)
+    if tex and (tex["kind"] != "file" or texture_input is not None):
+        part, vlabel = texture_graph(tex, vlabel, ow, oh, info.get("fps"), length, texture_input)
+        graph += part
     for n, (index, img) in enumerate(image_inputs or []):
         lw = _even(ow * float(img.get("size") or 20) / 100)
         if img.get("cx") is not None and img.get("cy") is not None:  # by its centre: may hang past the edges
@@ -443,10 +511,17 @@ def export(ffmpeg, src, dst, info, spec, on_progress=None, should_cancel=None):
             if img.get("path") and os.path.isfile(img["path"]):
                 image_inputs.append(((2 if music.get("path") else 1) + len(image_inputs), img))
                 cmd += ["-i", img["path"]]
+        texture_input = None
+        tex = spec_texture(spec)
+        if tex and tex["kind"] == "file":  # looped: a video forever, an image as a still stream
+            texture_input = (2 if music.get("path") else 1) + len(image_inputs)
+            still = os.path.splitext(tex["path"])[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+            cmd += (["-loop", "1"] if still else ["-stream_loop", "-1"]) + ["-i", tex["path"]]
 
         geo_size = build_geometry(info, spec, length)[2]
         label, enc_args, pix = _encoder_args(ffmpeg, *geo_size, info["fps"])
-        graph, vlabel, alabel, (ow, oh), out_len = build_graph(info, spec, length, lut_name, pix, text_files, image_inputs)
+        graph, vlabel, alabel, (ow, oh), out_len = build_graph(info, spec, length, lut_name, pix, text_files, image_inputs,
+                                                               texture_input)
         cmd += ["-filter_complex", graph, "-map", vlabel, *enc_args]
         cmd += ["-map", alabel, "-c:a", "aac", "-b:a", "192k"] if alabel else ["-an"]
         cmd += [*(STRIP_ARGS if spec.get("stripMetadata", True) else ["-map_metadata", "0"]),
@@ -488,7 +563,7 @@ def export_with_clips(ffmpeg, ffprobe, src, dst, info, spec, on_progress=None, s
 RATIO_VALUES = {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0, "4:5": 4 / 5, "4:3": 4 / 3, "3:4": 3 / 4}
 PRESET_KEYS = ("rotate", "flipH", "flipV", "zoom", "panX", "panY", "zoomAnimate", "zoomEnd", "zoomEase", "background",
                "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "text", "logo", "texts", "images",
-               "stripMetadata")
+               "texture", "stripMetadata")
 
 
 def resolve_preset(preset, info):
