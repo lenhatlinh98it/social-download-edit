@@ -253,7 +253,7 @@ function render() {
   }
   octx.filter = "none";
   if (!ed.comparing) drawVignette(octx, ocw, och);
-  if (!ed.comparing) drawTexture(octx, ocw, och, odpr);
+  if (!ed.comparing) drawTexture(octx, ocw, och, odpr, ow);
   drawOverlays(octx, ocw, och, ow, oh);
   drawFade(octx, ocw, och);
   $("#outSize").textContent = `${ow}×${oh}`;
@@ -404,7 +404,7 @@ texVideo.muted = true;
 texVideo.loop = true;
 texVideo.playsInline = true;
 
-function drawNoise(ctx, w, h, alpha) {
+function drawNoise(ctx, w, h, alpha, ow) {
   const nctx = noiseCanvas.getContext("2d");
   const img = nctx.createImageData(160, 160);
   for (let i = 0; i < img.data.length; i += 4) {
@@ -416,7 +416,10 @@ function drawNoise(ctx, w, h, alpha) {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.globalCompositeOperation = "overlay";
-  ctx.fillStyle = ctx.createPattern(noiseCanvas, "repeat");
+  const pat = ctx.createPattern(noiseCanvas, "repeat");
+  const k = (Math.max(1, Math.round(ow / 360)) * w) / ow; // one dot = 1/360 of the width, like editor.py
+  pat.setTransform(new DOMMatrix().scale(k));
+  ctx.fillStyle = pat;
   ctx.fillRect(0, 0, w, h);
   ctx.restore();
 }
@@ -427,13 +430,13 @@ function drawLines(ctx, w, h, alpha) {
   for (let y = 0; y < h; y += gap) ctx.fillRect(0, y, w, Math.max(1, gap / 2));
 }
 
-function drawTexture(ctx, w, h, dpr) {
+function drawTexture(ctx, w, h, dpr, ow) {
   const tex = ed.texture;
   if (!tex || !tex.kind) return;
   const s = (Number(tex.strength) || 0) / 100;
   if (!s) return;
   const t = video.currentTime;
-  if (tex.kind === "grain") drawNoise(ctx, w, h, 0.15 + 0.5 * s);
+  if (tex.kind === "grain") drawNoise(ctx, w, h, 0.05 + 0.45 * s, ow);
   else if (tex.kind === "scanlines") drawLines(ctx, w, h, 0.12 + 0.45 * s);
   else if (tex.kind === "vhs") {
     ctx.save();
@@ -441,17 +444,17 @@ function drawTexture(ctx, w, h, dpr) {
     ctx.globalAlpha = 0.25 * s;
     ctx.drawImage(ctx.canvas, -Math.max(2, w * 0.004 * (0.5 + s)) * dpr, 0, w * dpr, h * dpr, 0, 0, w, h);
     ctx.restore();
-    drawNoise(ctx, w, h, 0.1 + 0.35 * s);
+    drawNoise(ctx, w, h, 0.05 + 0.3 * s, ow);
     drawLines(ctx, w, h, 0.08 + 0.25 * s);
   } else if (tex.kind === "oldfilm") {
     ctx.save();
     ctx.filter = `sepia(${s.toFixed(2)})`;
     ctx.drawImage(ctx.canvas, 0, 0, w * dpr, h * dpr, 0, 0, w, h);
     ctx.restore();
-    drawNoise(ctx, w, h, 0.15 + 0.4 * s);
+    drawNoise(ctx, w, h, 0.08 + 0.35 * s, ow);
     if (Math.floor(t * 30) % 6 < 2) {
       ctx.fillStyle = `rgba(255,255,255,${(0.15 + 0.35 * s).toFixed(3)})`;
-      ctx.fillRect(w * ((t * 18.541) % 1), 0, Math.max(1, w / 540), h);
+      ctx.fillRect(w * ((t * 18.541) % 1), 0, Math.max(1, (Math.max(2, Math.floor(ow / 360)) * w) / ow), h);
     }
     const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.hypot(w, h) / 2);
     g.addColorStop(0.5, "rgba(0,0,0,0)");
