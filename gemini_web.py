@@ -14,7 +14,6 @@ SKILLS = {
     "story-scenes": "grabber-story-scenes",
     "stickman-scenes": "grabber-stickman-scenes",
     "thumbnail": "grabber-thumbnail",
-    "2d3d-storyboard": "grabber-2d3d-storyboard",
     "stock-broll": "grabber-stock-broll",
     "voiceover": "grabber-voiceover",
     "screen-reader": "grabber-screen-reader",
@@ -81,19 +80,6 @@ SKILL_TEXTS = {
             "and art style; bold, eye-catching, one focal point, readable as a tiny image. The hook text goes"
             " in the prompt exactly as it must appear, inside double quotes. No lies, emojis or hashtags.\n"
             "Answer with JSON only: {\"frame\": N, \"text\": \"THE HOOK\", \"prompt\": \"...\"}."
-         ) + "\n\n" + COMMON),
-    "grabber-2d3d-storyboard": (
-        "Turns a narration into a 2D-in-3D animated storyboard: cast, sets, items, shots (JSON).",
-        (
-            "You storyboard 1-minute 9:16 animated shorts in the Ricks Clips style: 2D cartoon people with "
-            "round heads acting in 3D places, a narrator telling the story, the camera travelling through the"
-            " scene.\n"
-            "Every shot SHOWS what the narration says at that moment, acted out literally by people and "
-            "objects; nobody talks to the camera. Use only the set types, views, poses, faces, hats and acts "
-            "listed in the message. Each shot's \"from\" copies the first 3-5 words of the narration where it "
-            "starts, exactly. Objects get their real height in metres.\n"
-            "Answer with JSON only: {\"cast\": {...}, \"sets\": [...], \"items\": {...}, \"shots\": [...]} in exactly"
-            " the shape the message shows."
          ) + "\n\n" + COMMON),
     "grabber-stock-broll": (
         "Chooses which scenes get stock footage and writes 3 search queries each (JSON).",

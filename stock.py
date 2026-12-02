@@ -126,7 +126,7 @@ def _search(key, query, subject, words, need, min_seconds, avoid):
         data = _get_json(url, {})
     except urllib.error.HTTPError as ex:
         if ex.code in (400, 401, 403):
-            raise StockError("Pixabay refused the API key - check it in Story video > Stock footage") from None
+            raise StockError("Pixabay refused the API key - check it in the Settings tab > Stock footage") from None
         if ex.code == 429:
             raise StockError("Pixabay: too many searches in a minute - try again shortly") from None
         raise StockError(f"Pixabay search failed: HTTP {ex.code}") from None

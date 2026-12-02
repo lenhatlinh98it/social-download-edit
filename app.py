@@ -30,11 +30,14 @@ import edition
 import license
 import tiktok
 
-try:  # owner edition only - the commercial branch ships without these modules
+try:  # the key generator: left out of the release build (build_release.py)
     import keygen
+except ImportError:
+    keygen = None
+try:  # owner edition only
     import research
 except ImportError:
-    keygen = research = None
+    research = None
 try:  # owner edition only (local AI: faster-whisper, OpenCV, Ollama)
     import smartcut
 except ImportError:

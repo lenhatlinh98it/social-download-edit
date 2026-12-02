@@ -379,5 +379,5 @@ if __name__ == "__main__":
     print(name, "limited" if limited else "full", len(data), "in", round(time.time() - start), "s")
     print(json.dumps(data[:3], ensure_ascii=False, indent=1))
     if data:
-        media, caption = resolve(data[0]["id"])
+        media, caption, _details = resolve(data[0]["id"])
         print("resolved", caption, media["height"], sorted(media))
