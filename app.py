@@ -1737,6 +1737,20 @@ class Api:
             return {"ok": False, "error": "File not found."}
         return {"ok": True, **files[0], "files": files}
 
+    def editor_pick_texture(self, path=None):
+        """A texture for the whole video: a video (looped) or an image (file dialog when no path)."""
+        if not path:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+                "Videos and images (*.mp4;*.mov;*.webm;*.mkv;*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            path = picked[0]
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "File not found."}
+        still = os.path.splitext(path)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+        return {"ok": True, "path": path, "name": os.path.basename(path), "url": self._media.url_for(path),
+                "still": still}
+
     def list_fonts(self):
         """Installed TrueType/OpenType fonts (one entry per face) with a URL so the preview can load the same file."""
         if self._fonts is None:

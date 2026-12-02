@@ -30,6 +30,7 @@ const ed = {
   music: null, // {path, name, duration, url, volume, offset, loop}
   texts: [], // see defaultText(); drawn over the images
   images: [], // {path, name, url, size, opacity, x, y}, bottom to top
+  texture: null, // {kind, strength 0..100, blend, path, name, url, still} over the picture, under images and texts
   append: [], // clips joined at the end on export: {path, name, duration}
   textSel: 0, // the text / image the side panel edits
   imageSel: 0,
@@ -47,7 +48,7 @@ const RATIOS = { "9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1, "4:5": 4 / 5, "4:3": 
 const MIN_CROP = 32;
 const POS_STEPS = [0.03, 0.5, 0.97];
 const HIST_KEYS = ["rotate", "flipH", "flipV", "ratio", "crop", "zoom", "panX", "panY", "bg", "bgColor", "zoomAnimate",
-  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "start", "end", "append"];
+  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "texture", "start", "end", "append"];
 let fontList = [];
 const fontFamilies = {}; // font file path -> loaded CSS family
 let defaultFontPath = "";
@@ -252,6 +253,7 @@ function render() {
   }
   octx.filter = "none";
   if (!ed.comparing) drawVignette(octx, ocw, och);
+  if (!ed.comparing) drawTexture(octx, ocw, och, odpr);
   drawOverlays(octx, ocw, och, ow, oh);
   drawFade(octx, ocw, och);
   $("#outSize").textContent = `${ow}×${oh}`;
@@ -393,6 +395,157 @@ function drawVignette(ctx, w, h) {
   ctx.fillRect(0, 0, w, h);
 }
 
+/* ---------- texture (approximation of editor.py's texture_graph) ---------- */
+const BLEND_OPS = { screen: "screen", overlay: "overlay", multiply: "multiply", softlight: "soft-light", normal: "source-over" };
+const noiseCanvas = document.createElement("canvas");
+noiseCanvas.width = noiseCanvas.height = 160;
+const texVideo = document.createElement("video");
+texVideo.muted = true;
+texVideo.loop = true;
+texVideo.playsInline = true;
+
+function drawNoise(ctx, w, h, alpha) {
+  const nctx = noiseCanvas.getContext("2d");
+  const img = nctx.createImageData(160, 160);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = Math.random() * 255;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  nctx.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.globalCompositeOperation = "overlay";
+  ctx.fillStyle = ctx.createPattern(noiseCanvas, "repeat");
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+function drawLines(ctx, w, h, alpha) {
+  const gap = Math.max(2, h / 240);
+  ctx.fillStyle = `rgba(0,0,0,${alpha.toFixed(3)})`;
+  for (let y = 0; y < h; y += gap) ctx.fillRect(0, y, w, Math.max(1, gap / 2));
+}
+
+function drawTexture(ctx, w, h, dpr) {
+  const tex = ed.texture;
+  if (!tex || !tex.kind) return;
+  const s = (Number(tex.strength) || 0) / 100;
+  if (!s) return;
+  const t = video.currentTime;
+  if (tex.kind === "grain") drawNoise(ctx, w, h, 0.15 + 0.5 * s);
+  else if (tex.kind === "scanlines") drawLines(ctx, w, h, 0.12 + 0.45 * s);
+  else if (tex.kind === "vhs") {
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.25 * s;
+    ctx.drawImage(ctx.canvas, -Math.max(2, w * 0.004 * (0.5 + s)) * dpr, 0, w * dpr, h * dpr, 0, 0, w, h);
+    ctx.restore();
+    drawNoise(ctx, w, h, 0.1 + 0.35 * s);
+    drawLines(ctx, w, h, 0.08 + 0.25 * s);
+  } else if (tex.kind === "oldfilm") {
+    ctx.save();
+    ctx.filter = `sepia(${s.toFixed(2)})`;
+    ctx.drawImage(ctx.canvas, 0, 0, w * dpr, h * dpr, 0, 0, w, h);
+    ctx.restore();
+    drawNoise(ctx, w, h, 0.15 + 0.4 * s);
+    if (Math.floor(t * 30) % 6 < 2) {
+      ctx.fillStyle = `rgba(255,255,255,${(0.15 + 0.35 * s).toFixed(3)})`;
+      ctx.fillRect(w * ((t * 18.541) % 1), 0, Math.max(1, w / 540), h);
+    }
+    const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.hypot(w, h) / 2);
+    g.addColorStop(0.5, "rgba(0,0,0,0)");
+    g.addColorStop(1, `rgba(0,0,0,${(0.3 + 0.4 * s).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  } else if (tex.kind === "lightleak") {
+    const x = w * (0.5 + 0.45 * Math.sin(t * 0.55));
+    const y = h * (0.35 + 0.25 * Math.sin(t * 0.31 + 1));
+    const g = ctx.createRadialGradient(x, y, 0, x, y, w * 0.8);
+    g.addColorStop(0, "rgb(255,130,40)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = s;
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (tex.kind === "file" && tex.url) {
+    let src = null;
+    let sw = 0;
+    let sh = 0;
+    if (tex.still) {
+      src = layerImage(tex.url);
+      [sw, sh] = [src.naturalWidth, src.naturalHeight];
+    } else {
+      if (texVideo.dataset.url !== tex.url) {
+        texVideo.dataset.url = tex.url;
+        texVideo.src = tex.url;
+      }
+      if (texVideo.readyState >= 2) {
+        src = texVideo;
+        [sw, sh] = [texVideo.videoWidth, texVideo.videoHeight];
+        const want = texVideo.duration ? t % texVideo.duration : 0;
+        if (video.paused) { texVideo.pause(); if (Math.abs(texVideo.currentTime - want) > 0.1) texVideo.currentTime = want; }
+        else if (texVideo.paused) texVideo.play().catch(() => {});
+      }
+    }
+    if (src && sw && sh) {
+      const k = Math.max(w / sw, h / sh); // fill the frame, like scale=increase + crop
+      ctx.save();
+      ctx.globalCompositeOperation = BLEND_OPS[tex.blend] || "screen";
+      ctx.globalAlpha = s;
+      ctx.drawImage(src, (w - sw * k) / 2, (h - sh * k) / 2, sw * k, sh * k);
+      ctx.restore();
+    }
+  }
+}
+
+function syncTexture() {
+  const tex = ed.texture;
+  const kind = tex ? tex.kind : "";
+  $$("#texChips button").forEach((b) => b.classList.toggle("on", b.dataset.k === kind));
+  $("#texCtl").hidden = !kind;
+  $("#texFileRow").hidden = kind !== "file";
+  if (!tex) { texVideo.pause(); return; }
+  $("#texStrength").value = tex.strength;
+  $("#texStrengthVal").textContent = `${tex.strength}%`;
+  $("#texName").textContent = tex.name || "No file chosen";
+  $$("#texBlend button").forEach((b) => b.classList.toggle("on", b.dataset.b === (tex.blend || "screen")));
+  if (kind !== "file") texVideo.pause();
+}
+
+async function pickTexture(path) {
+  const res = await api.editor_pick_texture(path || null);
+  if (!res.ok) {
+    if (!res.cancelled) toast("error", "Can't use this texture", res.error);
+    return false;
+  }
+  ed.texture = { blend: "screen", strength: 50, ...(ed.texture || {}), kind: "file", path: res.path, name: res.name,
+    url: res.url, still: res.still };
+  return true;
+}
+
+$("#texChips").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-k]");
+  if (!b || !ed.loaded) return;
+  const kind = b.dataset.k;
+  if (!kind) ed.texture = null;
+  else if (kind === "file") { if (!(ed.texture && ed.texture.path) && !(await pickTexture())) return; ed.texture = { ...ed.texture, kind }; }
+  else ed.texture = { blend: "screen", strength: 50, ...(ed.texture || {}), kind };
+  syncPanel();
+});
+$("#texPick").addEventListener("click", async () => { if (await pickTexture()) syncPanel(); });
+$("#texStrength").addEventListener("input", (e) => { ed.texture.strength = Number(e.target.value); syncPanel(); });
+$("#texBlend").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-b]");
+  if (b && ed.texture) { ed.texture.blend = b.dataset.b; syncPanel(); }
+});
+
+function textureSpec(tex) {
+  return tex && tex.kind ? { kind: tex.kind, strength: tex.strength, path: tex.path || null, blend: tex.blend || "screen" } : null;
+}
+
 /* fade in/out on the output timeline (after speed change), like ffmpeg's fade filter */
 function drawFade(ctx, w, h) {
   if (!ed.fadeIn && !ed.fadeOut) return;
@@ -444,6 +597,7 @@ function kick() {
 /* ---------- side panel ---------- */
 function syncPanel() {
   renderAppend();
+  syncTexture();
   $$("#ratioChips button").forEach((b) => b.classList.toggle("on", b.dataset.r === ed.ratio));
   $$("#bgChips button").forEach((b) => b.classList.toggle("on", b.dataset.bg === ed.bg));
   $("#flipH").classList.toggle("on", ed.flipH);
@@ -554,7 +708,7 @@ function layerTabs(el, n, sel, what) {
 function resetEdits() {
   Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
     bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
-    fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], textSel: 0, imageSel: 0, start: 0,
+    fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], texture: null, textSel: 0, imageSel: 0, start: 0,
     end: ed.info ? ed.info.duration : 0, append: [] });
   musicEl.pause();
   musicEl.removeAttribute("src");
@@ -1158,7 +1312,7 @@ function defaultSnapshot(item) {
   return withItem({ ...item, snap: null }, () => {
     Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
       bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
-      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], start: 0, end: item.info.duration, append: [] });
+      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], texture: null, start: 0, end: item.info.duration, append: [] });
     fitCrop(ratioValue());
     return snapshot();
   });
@@ -1233,6 +1387,7 @@ $("#eqApplyAll").addEventListener("click", async () => {
       music: keep.music ? { ...keep.music } : null,
       texts: ed.texts.map((t) => ({ ...t })),
       images: keep.images.map((g) => ({ ...g })),
+      texture: ed.texture ? { ...ed.texture } : null,
       start: own.start, end: own.end, append: own.append || [], // the clips to join stay this video's own
     };
     item.base = item.base || defaultSnapshot(item);
@@ -1290,6 +1445,7 @@ function editSpec() {
     music: ed.music ? { path: ed.music.path, volume: ed.music.volume, offset: ed.music.offset, loop: ed.music.loop } : null,
     texts: textsSpec(),
     images: ed.images.map((g) => ({ path: g.path, size: g.size, opacity: g.opacity, x: g.x, y: g.y, cx: g.cx, cy: g.cy })),
+    texture: textureSpec(ed.texture),
     start: ed.start, end: ed.end,
     append: (ed.append || []).map((c) => c.path),
     stripMetadata: $("#edStrip").checked,
@@ -1330,7 +1486,7 @@ function scheduleCommit() {
 function restoreSnapshot(snap) {
   editHistory.restoring = true;
   const prevMusic = ed.music?.url;
-  Object.assign(ed, JSON.parse(snap));
+  Object.assign(ed, { texture: null }, JSON.parse(snap));  // older snapshots have no texture
   if (ed.music?.url !== prevMusic) {
     if (ed.music) musicEl.src = ed.music.url;
     else { musicEl.pause(); musicEl.removeAttribute("src"); }
@@ -1416,7 +1572,7 @@ function makePreset() {
     background: ed.bg === "color" ? ed.bgColor : ed.bg, color: { ...ed.color },
     speed: ed.speed, volume: ed.volume, mute: ed.mute, fadeIn: ed.fadeIn, fadeOut: ed.fadeOut,
     music: ed.music ? { path: ed.music.path, volume: ed.music.volume, offset: ed.music.offset, loop: ed.music.loop } : null,
-    texts: textsSpec(), images: editSpec().images, stripMetadata: $("#edStrip").checked,
+    texts: textsSpec(), images: editSpec().images, texture: textureSpec(ed.texture), stripMetadata: $("#edStrip").checked,
   };
 }
 
@@ -1432,8 +1588,12 @@ async function applyPreset(preset) {
     color: { ...(sp.color || {}) }, speed: sp.speed ?? 1, volume: sp.volume ?? 1, mute: !!sp.mute,
     fadeIn: sp.fadeIn || 0, fadeOut: sp.fadeOut || 0,
     texts: (sp.texts || (sp.text ? [sp.text] : [])).map((t) => ({ ...defaultText(), ...t, content: t.raw ?? t.content })),
-    images: [], textSel: 0, imageSel: 0,
+    images: [], textSel: 0, imageSel: 0, texture: null,
   });
+  if (sp.texture && sp.texture.kind) {
+    ed.texture = { ...sp.texture };
+    if (sp.texture.kind === "file" && !(sp.texture.path && (await pickTexture(sp.texture.path)))) ed.texture = null;
+  }
   $("#edStrip").checked = sp.stripMetadata ?? true;
   ed.music = null;
   musicEl.pause();
