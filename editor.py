@@ -304,47 +304,75 @@ def spec_texture(spec):
     return {"kind": kind, "strength": strength, "path": tex.get("path"), "blend": blend}
 
 
+GRAIN_CELL = 360  # grain: one noise dot per 1/360 of the width (3 px at 1080), so a player scaling down keeps it
+GRAIN_GAIN = 1.4  # the encoder smooths grain away a little: a bit stronger than the preview to look the same
+GRAIN_ALPHA = {"grain": (0.05, 0.45), "vhs": (0.05, 0.30), "oldfilm": (0.08, 0.35)}  # opacity = a + b * strength
+
+
+def _grain(vlabel, ow, oh, fps, length, opacity, n):
+    """Film grain like the preview's: random gray dots (a few px), blended with overlay at `opacity`."""
+    cell = max(1, round(ow / GRAIN_CELL))
+    gw, gh = max(2, ow // cell), max(2, oh // cell)
+    return (f";color=c=gray:s={gw}x{gh}:r={fps or 30:.3f}:d={length + 1:.3f},noise=alls=100:allf=t+u,lutyuv=y='clip((val-128)*2.4+128,0,255)',"
+            f"scale={ow}:{oh},format=gbrp[gn{n}];{vlabel}format=gbrp[gb{n}];"
+            f"[gb{n}][gn{n}]blend=all_mode=overlay:all_opacity={opacity:.3f}:shortest=1,format=yuv420p[gv{n}]",
+            f"[gv{n}]")
+
+
 def texture_graph(tex, vlabel, ow, oh, fps, length, file_index=None):
-    """Filter graph text that puts `tex` (from spec_texture) over `vlabel`; returns (graph, new label)."""
+    """Filter graph text that puts `tex` (from spec_texture) over `vlabel`; returns (graph, new label).
+    Mirrors drawTexture() in web/editor.js, so the preview and the export match."""
     s = tex["strength"]
-    gap = max(4, round(oh / 240))  # thick enough to survive a player scaling the video down
-    lines = f"drawgrid=w=iw:h={gap}:t={gap // 2}:c=black@{{a:.3f}}"
     kind = tex["kind"]
+    gap = max(4, round(oh / 240))  # thick enough to survive a player scaling the video down
+    lines = lambda a: f"drawgrid=w=iw:h={gap}:t={gap // 2}:c=black@{a:.3f}"  # noqa: E731
+    graph = ""
+
+    def step(chain, label):
+        nonlocal graph
+        graph += f";{vlabel}{','.join(chain)}[{label}]"
+        return f"[{label}]"
+
+    def grain(n):
+        nonlocal graph
+        lo, hi = GRAIN_ALPHA[kind]
+        part, label = _grain(vlabel, ow, oh, fps, length, min(1.0, (lo + hi * s) * GRAIN_GAIN), n)
+        graph += part
+        return label
+
     if kind == "grain":
-        chain = [f"noise=alls={round(12 + 45 * s)}:allf=t+u"]
+        return_label = grain(0)
     elif kind == "scanlines":
-        chain = [lines.format(a=0.12 + 0.45 * s)]
+        return_label = step([lines(0.12 + 0.45 * s)], "vtex")
     elif kind == "vhs":
         k = max(2, round(ow * 0.004 * (0.5 + s)))
-        chain = [f"rgbashift=rh={-k}:bh={k}:edge=smear", f"noise=alls={round(5 + 18 * s)}:allf=t+u",
-                 f"hue=s={1 + 0.3 * s:.3f}", f"gblur=sigma={0.3 + 0.9 * s:.2f}",
-                 lines.format(a=0.08 + 0.25 * s)]
+        vlabel = step([f"rgbashift=rh={-k}:bh={k}:edge=smear", f"hue=s={1 + 0.3 * s:.3f}",
+                       f"gblur=sigma={0.3 + 0.9 * s:.2f}"], "vhs0")
+        vlabel = grain(1)
+        return_label = step([lines(0.08 + 0.25 * s)], "vtex")
     elif kind == "oldfilm":
         m = lambda keep, sep: f"{(1 - s) * keep + s * sep:.3f}"  # noqa: E731 - identity mixed with sepia
-        sepia = (f"colorchannelmixer=rr={m(1, .393)}:rg={m(0, .769)}:rb={m(0, .189)}:"
-                 f"gr={m(0, .349)}:gg={m(1, .686)}:gb={m(0, .168)}:br={m(0, .272)}:bg={m(0, .534)}:bb={m(1, .131)}")
-        chain = [sepia, f"noise=alls={round(8 + 22 * s)}:allf=t+u",
-                 f"drawbox=x='iw*mod(t*18.5410,1)':y=0:w={max(1, ow // 540)}:h=ih:"
-                 f"color=white@{0.15 + 0.35 * s:.3f}:t=fill:enable='lt(mod(n,6),2)'",
-                 f"vignette=angle={0.3 + 0.4 * s:.3f}"]
+        vlabel = step([f"colorchannelmixer=rr={m(1, .393)}:rg={m(0, .769)}:rb={m(0, .189)}:"
+                       f"gr={m(0, .349)}:gg={m(1, .686)}:gb={m(0, .168)}:br={m(0, .272)}:bg={m(0, .534)}:bb={m(1, .131)}"],
+                      "old0")
+        vlabel = grain(2)
+        return_label = step([f"drawbox=x='iw*mod(t*18.5410,1)':y=0:w={max(2, ow // 360)}:h=ih:"
+                             f"color=white@{0.15 + 0.35 * s:.3f}:t=fill:enable='lt(mod(n,6),2)'",
+                             f"vignette=angle={0.3 + 0.4 * s:.3f}"], "vtex")
     else:
-        chain = None
-    if chain:
-        return f";{vlabel}{','.join(chain)}[vtex]", "[vtex]"
-
-    graph = ""
-    if kind == "lightleak":  # a warm glow drifting across the frame, made small and scaled up (cheap and smooth)
-        blob = "exp(-(pow(X-W*(0.5+0.45*sin(T*0.55)),2)+pow(Y-H*(0.35+0.25*sin(T*0.31+1)),2))/(2*pow(W*0.32,2)))"
-        graph += (f";color=c=black:s=48x86:r={fps or 30:.3f}:d={length + 1:.3f},format=gbrp,"
-                  f"geq=r='255*{blob}':g='130*{blob}':b='40*{blob}',scale={ow}:{oh},format=gbrp[texl]")
-        mode = "screen"
-    else:  # a file: scaled to fill the frame, looped by the input options
-        graph += (f";[{file_index}:v]scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
-                  f"fps={fps or 30:.3f},format=gbrp[texl]")
-        mode = tex["blend"]
-    graph += (f";{vlabel}format=gbrp[texb];[texb][texl]blend=all_mode={mode}:all_opacity={s:.3f}:shortest=1,"
-              f"format=yuv420p[vtex]")
-    return graph, "[vtex]"
+        if kind == "lightleak":  # a warm glow drifting across the frame, made small and scaled up (cheap, smooth)
+            blob = "exp(-(pow(X-W*(0.5+0.45*sin(T*0.55)),2)+pow(Y-H*(0.35+0.25*sin(T*0.31+1)),2))/(2*pow(W*0.32,2)))"
+            graph += (f";color=c=black:s=48x86:r={fps or 30:.3f}:d={length + 1:.3f},format=gbrp,"
+                      f"geq=r='255*{blob}':g='130*{blob}':b='40*{blob}',scale={ow}:{oh},format=gbrp[texl]")
+            mode = "screen"
+        else:  # a file: scaled to fill the frame, looped by the input options
+            graph += (f";[{file_index}:v]scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},"
+                      f"fps={fps or 30:.3f},format=gbrp[texl]")
+            mode = tex["blend"]
+        graph += (f";{vlabel}format=gbrp[texb];[texb][texl]blend=all_mode={mode}:all_opacity={s:.3f}:shortest=1,"
+                  f"format=yuv420p[vtex]")
+        return_label = "[vtex]"
+    return graph, return_label
 
 
 def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files=None, image_inputs=None,
