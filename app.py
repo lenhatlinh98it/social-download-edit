@@ -1475,15 +1475,17 @@ class Api:
         return self.tt_state()
 
     def tt_hashtags(self, caption, country):
-        """{ok, caption, tags}: the caption with 5 viral hashtags for the TikTok account's country at its end."""
+        """{ok, caption, title, tags}: a new title written for the TikTok account's country (not the downloaded
+        video's own title) with 5 viral hashtags at its end. Keeps the old title when Gemini gives no new one."""
         settings = load_settings()
         title = hashtags.append(caption, [])  # the title without hashtags added before
         try:
-            tags = hashtags.generate(title, country, gemini_keys(settings), settings.get("hashtagPrompt") or "",
-                                     lambda m: self._log("info", "tiktok", m))
+            new_title, tags = hashtags.generate(title, country, gemini_keys(settings),
+                                                settings.get("hashtagPrompt") or "",
+                                                lambda m: self._log("info", "tiktok", m))
         except hashtags.HashtagError as ex:
             return {"ok": False, "error": str(ex)}
-        return {"ok": True, "tags": tags, "caption": hashtags.append(caption, tags)}
+        return {"ok": True, "title": new_title, "tags": tags, "caption": hashtags.append(new_title or caption, tags)}
 
     def tt_hashtag_settings(self, key=None, prompt=None, remove=None):
         """Read, or change when given: `key` adds Gemini key(s) (several separated by new lines, spaces or commas),

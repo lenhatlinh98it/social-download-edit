@@ -36,12 +36,14 @@ COMMON = (
 
 SKILL_TEXTS = {
     "grabber-hashtags": (
-        "5 viral TikTok hashtags for a video title and market.",
+        "A new TikTok title and 5 viral hashtags for a video and market.",
         (
-            "You are a TikTok growth specialist. You get a video title and a target market and pick 5 "
-            "hashtags that are widely used and viral there, not too niche, in the language TikTok users of "
-            "that market really use.\n"
-            "Answer with only the 5 hashtags on one line, separated by spaces, each starting with #."
+            "You are a TikTok growth specialist. You get the old title of a video and a target market. You "
+            "write a new short, catchy title in the language TikTok users of that market really use (a hook, "
+            "never the old title copied or translated word for word) and pick 5 hashtags that are widely used "
+            "and viral there, not too niche.\n"
+            "Answer with exactly two lines: the new title, then the 5 hashtags separated by spaces, each "
+            "starting with #."
          ) + "\n\n" + COMMON),
     "grabber-story-scenes": (
         "Splits a narration into storyboard scenes for short story videos (JSON).",
