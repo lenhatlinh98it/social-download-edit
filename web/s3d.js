@@ -3,12 +3,13 @@
    1. paste or open a script package (Claude writes it in chat: the narration, the scenes, the shots),
    2. render: AI Studio reads the narration, the shots are timed on its words and a headless Chrome draws every frame. */
 
-const s3 = { ready: false, pkg: null, running: false, music: "none", musicFile: "", result: null };
+const s3 = { ready: false, pkg: null, running: false, music: "none", musicFile: "", lang: "en", result: null };
 
 function s3Opts() {
   return {
     profile: $("#s3Profile").value, voice: $("#s3Voice").value.trim() || "Mako", voiceStyle: $("#s3VoiceStyle").value.trim(),
     music: s3.music, musicPrompt: $("#s3MusicPrompt").value.trim(), musicFile: s3.musicFile, captions: $("#s3Captions").checked,
+    lang: s3.lang,
   };
 }
 
@@ -28,6 +29,7 @@ function s3Render() {
   $("#s3PkgUse").disabled = busy;
   $("#s3PkgOpen").disabled = busy;
   $$("#s3Music button").forEach((b) => b.classList.toggle("on", b.dataset.v === s3.music));
+  $$("#s3Lang button").forEach((b) => b.classList.toggle("on", b.dataset.v === s3.lang));
   $("#s3MusicPrompt").hidden = s3.music !== "flow";
   $("#s3MusicPick").hidden = s3.music !== "file";
   $("#s3MusicName").textContent = s3.music === "file" ? (s3.musicFile ? s3.musicFile.split(/[\\/]/).pop() : "No file chosen") : "";
@@ -39,7 +41,7 @@ async function s3Load() {
   if (!res.ok) return;
   if (!s3.ready) {
     const o = res.opts;
-    Object.assign(s3, { music: o.music, musicFile: o.musicFile || "", profile: o.profile });
+    Object.assign(s3, { music: o.music, musicFile: o.musicFile || "", profile: o.profile, lang: o.lang === "ja" ? "ja" : "en" });
     $("#s3Voice").value = o.voice;
     $("#s3VoiceStyle").value = o.voiceStyle;
     $("#s3MusicPrompt").value = o.musicPrompt;
@@ -84,6 +86,7 @@ function s3UsePackage(res) {
   if (p.voice) $("#s3Voice").value = p.voice;
   if (p.voiceStyle) $("#s3VoiceStyle").value = p.voiceStyle;
   if (p.musicPrompt) $("#s3MusicPrompt").value = p.musicPrompt;
+  if (p.lang) s3.lang = p.lang;
   $("#s3Pkg").value = "";
   s3.pkg = p;
   s3RenderShots();
@@ -96,6 +99,10 @@ $("#s3PkgOpen").addEventListener("click", async () => s3UsePackage(await api.s3d
 $("#s3Music").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-v]");
   if (b) { s3.music = b.dataset.v; s3Render(); s3Save(); }
+});
+$("#s3Lang").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (b) { s3.lang = b.dataset.v; s3Render(); s3Save(); }
 });
 $("#s3MusicPick").addEventListener("click", async () => {
   const res = await api.story_pick_music();

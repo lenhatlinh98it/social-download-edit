@@ -85,12 +85,13 @@ function caption(t) {
   const c = CAPS.find((x) => t >= x[0] - .05 && t < x[1]);
   if (!c) return "";
   const words = c[2].split(" "), lines = [""];
-  for (const w of words) { if ((lines[lines.length - 1] + " " + w).trim().length > 20) lines.push(w); else lines[lines.length - 1] = (lines[lines.length - 1] + " " + w).trim(); }
+  if (LANG === "ja") { for (const ch of c[2]) { const l = lines[lines.length - 1]; if (l.length >= 12 && !"、。！？!?」』）…".includes(ch)) lines.push(ch); else lines[lines.length - 1] = l + ch; } }
+  else for (const w of words) { if ((lines[lines.length - 1] + " " + w).trim().length > 20) lines.push(w); else lines[lines.length - 1] = (lines[lines.length - 1] + " " + w).trim(); }
   const k = back((t - c[0]) / .12), y0 = 1430 - (lines.length - 1) * 70;
   return `<g transform="translate(540 1430) scale(${(.85 + .15 * k).toFixed(3)}) translate(-540 -1430)">` + lines.map((l, i) => `<text x="540" y="${y0 + i * 70}" text-anchor="middle" font-family="${FONT}" font-size="62" fill="#fff" stroke="#120a0c" stroke-width="14" paint-order="stroke">${l.replace(/&/g, "&amp;")}</text>`).join("") + "</g>";
 }
 function tag(x, y, text, rot = -3) {
-  const w = text.length * 36 + 80;
+  const w = [...String(text)].reduce((n, ch) => n + (ch.charCodeAt(0) >= 0x2e80 ? 60 : 36), 0) + 80;
   return `<g transform="translate(${x},${y}) rotate(${rot})"><rect width="${w}" height="104" rx="10" fill="#f6efe2" stroke="#170a0b" stroke-width="7"/><text x="${w / 2}" y="74" text-anchor="middle" font-family="${FONT}" font-size="58" fill="#170a0b">${text}</text></g>`;
 }
 function nameTag(x, y, text, ax, ay) {
@@ -374,8 +375,10 @@ const label = (x, y, text, size = 64, col = "#fff", rot = 0) => `<text x="${x}" 
 
 /* ---------- the frame loop (called by whatif.py) ---------- */
 const S = {};
-let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0;
-function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; }
+let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0, LANG = "en";
+/* Japanese: every text in a heavy Japanese font (the Latin black fonts have no kana) */
+const JA_STYLE = `<style>text{font-family:"Yu Gothic UI","Yu Gothic","Meiryo",sans-serif !important;font-weight:700 !important}</style>`;
+function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; LANG = o.lang === "ja" ? "ja" : "en"; }
 function renderFrame(t) {
   const shot = EDL.find((e) => t >= e[1] && t < e[2]) || EDL[EDL.length - 1];
   const [name, a] = shot, lt = t - a, fn = S[name];
@@ -383,6 +386,6 @@ function renderFrame(t) {
   let svg = "";
   if (fn) svg = fn(lt, t);
   else svg = `<rect width="${W}" height="${H}" fill="#300"/><text x="540" y="960" text-anchor="middle" font-size="60" fill="#fff">missing scene ${name}</text>`;
-  document.getElementById("fg").innerHTML = DEFS + svg + (CAPTIONS ? caption(t) : "");
+  document.getElementById("fg").innerHTML = (LANG === "ja" ? JA_STYLE : "") + DEFS + svg + (CAPTIONS ? caption(t) : "");
   return name;
 }

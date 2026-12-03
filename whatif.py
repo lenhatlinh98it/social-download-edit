@@ -30,6 +30,20 @@ def chrome_exe(root):
 
 
 # ---------- the package ----------
+_JA = re.compile(r"[぀-ヿ㐀-鿿]")
+# Japanese has no spaces: a unit is one character, with any opening bracket before it and punctuation after it
+_JA_UNIT = re.compile(r"[「『（(“]*[^\s「『（(“][、。，．！？!?,.」』）)”…]*")
+
+
+def detect_lang(text):
+    return "ja" if _JA.search(text or "") else "en"
+
+
+def units(text, lang="en"):
+    """The script's timing units: words in English, characters in Japanese."""
+    return _JA_UNIT.findall(text or "") if lang == "ja" else (text or "").split()
+
+
 def _scene_names(js):
     return set(re.findall(r"\bS\.([A-Za-z_]\w*)\s*=", js))
 
@@ -45,7 +59,8 @@ def load_package(text):
         raise ValueError("The package must be a JSON object.")
     if "board" in pkg and "scenes" not in pkg:
         raise ValueError("This is an old 3D package. The 2D-3D tab now takes WhatIf packages (scenes + shots).")
-    if len(str(pkg.get("script") or "").split()) < 5:
+    script = str(pkg.get("script") or "")
+    if len(units(script, detect_lang(script))) < 5:
         raise ValueError("The package has no \"script\" (the narration, word for word).")
     scenes = pkg.get("scenes")
     if not isinstance(scenes, str) or "S." not in scenes:
@@ -65,7 +80,8 @@ def load_package(text):
         raise ValueError("The package has no \"shots\".")
     return {"kind": "whatif", "title": str(pkg.get("title") or "WhatIf").strip(), "script": str(pkg["script"]).strip(),
             "voice": str(pkg.get("voice") or "").strip(), "voiceStyle": str(pkg.get("voiceStyle") or "").strip(),
-            "musicPrompt": str(pkg.get("musicPrompt") or "").strip(), "scenes": scenes, "shots": shots}
+            "musicPrompt": str(pkg.get("musicPrompt") or "").strip(), "scenes": scenes, "shots": shots,
+            "lang": pkg.get("lang") if pkg.get("lang") in ("en", "ja") else detect_lang(script)}
 
 
 def pack(folder):
@@ -83,9 +99,21 @@ def _norm(w):
     return re.sub(r"[^\w]", "", w.lower())
 
 
-def spell_words(words, script):
-    """Whisper's word timings with the script's own words (its spelling and punctuation)."""
-    sw = script.split()
+def _split_chars(words):
+    """Whisper's Japanese tokens cut into characters, each with an even share of its token's time."""
+    out = []
+    for t0, t1, w in words:
+        cs = [c for c in w if not c.isspace()]
+        out += [(t0 + (t1 - t0) * k / len(cs), t0 + (t1 - t0) * (k + 1) / len(cs), c) for k, c in enumerate(cs)]
+    return out
+
+
+def spell_words(words, script, lang="en"):
+    """Whisper's word timings with the script's own words (its spelling and punctuation).
+    In Japanese the "words" are the script's characters."""
+    if lang == "ja":
+        words = [w for w in _split_chars(words) if _norm(w[2])]
+    sw = units(script, lang)
     sm = difflib.SequenceMatcher(None, [_norm(w[2]) for w in words], [_norm(x) for x in sw], autojunk=False)
     out = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
@@ -99,13 +127,13 @@ def spell_words(words, script):
     return out or words
 
 
-def cut_list(pkg, words, log=lambda _m: None):
+def cut_list(pkg, words, log=lambda _m: None, lang="en"):
     """[[scene, start, end], ...]: each shot starts on its words (found in order), the first at 0."""
     W_ = [_norm(w[2]) for w in words]
     end = words[-1][1] + 1.2
     edl, pos = [], 0
     for i, (frm, name) in enumerate(pkg["shots"]):
-        want = [x for x in (_norm(x) for x in frm.split()) if x]
+        want = [x for x in (_norm(x) for x in units(frm, lang)) if x]
         start = 0.0 if i == 0 else None
         for j in range(pos, len(W_) - len(want) + 1):
             if W_[j:j + len(want)] == want:
@@ -124,16 +152,18 @@ def cut_list(pkg, words, log=lambda _m: None):
     return edl, edl[-1][2]
 
 
-def captions(words):
-    """The narration in short pieces: up to 4 words, a new piece after each comma or sentence end."""
+def captions(words, lang="en"):
+    """The narration in short pieces: up to 4 words (Japanese: 12 characters), a new piece after each comma or
+    sentence end."""
     caps, cur = [], []
+    most, ends, sep = (12, ("、", "。", "！", "？", "!", "?", "」", "』"), "") if lang == "ja" else (4, (".", "?", "!", ","), " ")
     for w in words:
         cur.append(w)
-        if len(cur) == 4 or w[2].rstrip().endswith((".", "?", "!", ",")):
-            caps.append([cur[0][0], cur[-1][1], " ".join(x[2] for x in cur)])
+        if len(cur) >= most or w[2].rstrip().endswith(ends):
+            caps.append([cur[0][0], cur[-1][1], sep.join(x[2] for x in cur)])
             cur = []
     if cur:
-        caps.append([cur[0][0], cur[-1][1], " ".join(x[2] for x in cur)])
+        caps.append([cur[0][0], cur[-1][1], sep.join(x[2] for x in cur)])
     for a, b in zip(caps, caps[1:]):
         a[1] = max(a[1], min(b[0], a[1] + 0.4))
     return caps
@@ -166,13 +196,13 @@ def _page(browser, pkg, errors):
 
 # ---------- the video ----------
 def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16, work=None, captions_on=True,
-           on_progress=lambda _v: None, should_cancel=lambda: False, log=lambda _m: None):
+           on_progress=lambda _v: None, should_cancel=lambda: False, log=lambda _m: None, lang="en"):
     """Draw the whole video and encode it with the voice (and music). `words`: the narration's timed words (spelled
     as the script). Returns the duration."""
     from playwright.sync_api import sync_playwright
     work = work or os.path.join(os.path.dirname(dst), "_work")
     os.makedirs(work, exist_ok=True)
-    edl, dur = cut_list(pkg, words, log)
+    edl, dur = cut_list(pkg, words, log, lang)
     log(f"{len(edl)} shots over {dur:.1f} s")
     silent = os.path.join(work, "silent.mp4")
     errors = []
@@ -180,8 +210,8 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
         browser = _launch(pw, chrome)
         try:
             page = _page(browser, pkg, errors)
-            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": captions_on,
-                                                   "words": [[w[0], w[1]] for w in words]})
+            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": captions_on,
+                                                   "words": [[w[0], w[1]] for w in words], "lang": lang})
             import editor   # the encoder this ffmpeg and this PC have (Quick Sync, NVENC, OpenH264...)
             label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
             log(f"Encoding with {label}")
@@ -225,15 +255,17 @@ def grid(chrome, pkg, dst, log=print):
     import cv2
     import numpy as np
     from playwright.sync_api import sync_playwright
-    words = [(i * 0.33, i * 0.33 + 0.27, w) for i, w in enumerate(pkg["script"].split())]
-    edl, _ = cut_list(pkg, words, log)
+    lang = pkg.get("lang", "en")
+    step = 0.12 if lang == "ja" else 0.33   # Japanese: about 8 characters a second
+    words = [(i * step, i * step + step * .8, w) for i, w in enumerate(units(pkg["script"], lang))]
+    edl, _ = cut_list(pkg, words, log, lang)
     errors, tiles = [], []
     with sync_playwright() as pw:
         browser = _launch(pw, chrome)
         try:
             page = _page(browser, pkg, errors)
-            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words), "captions": True,
-                                                   "words": [[w[0], w[1]] for w in words]})
+            page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": True,
+                                                   "words": [[w[0], w[1]] for w in words], "lang": lang})
             for name, a, b in edl:
                 t = a + (b - a) * 0.6
                 page.evaluate("t => renderFrame(t)", t)
@@ -258,7 +290,7 @@ if __name__ == "__main__":
         p = pack(sys.argv[2])
         with open(sys.argv[3], "w", encoding="utf-8") as f:
             json.dump(p, f, ensure_ascii=False)
-        print(f"{sys.argv[3]}: {len(p['script'].split())} words, {len(p['shots'])} shots")
+        print(f"{sys.argv[3]}: {len(units(p['script'], p['lang']))} {'characters' if p['lang'] == 'ja' else 'words'}, {len(p['shots'])} shots")
     elif sys.argv[1] == "check":
         with open(sys.argv[2], encoding="utf-8") as f:
             p = load_package(f.read())

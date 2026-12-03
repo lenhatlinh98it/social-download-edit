@@ -2647,7 +2647,7 @@ class Api:
                     "fast-paced and punchy, a little cheeky, short pauses only, keeps the momentum, never slow or sleepy.",
                     "music": "none", "musicPrompt": "Instrumental only, no vocals. Light, quirky background music for a "
                     "funny animated story short, plucky and curious, building a little toward a twist. Clean mix.",
-                    "musicFile": "", "captions": True}
+                    "musicFile": "", "captions": True, "lang": "en"}
 
     def _s3d_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "2D-3D")
@@ -2700,6 +2700,8 @@ class Api:
         if not whatif:
             return {"ok": False, "error": "Not available in this edition."}
         opts = {**self.S3D_DEFAULTS, **(opts or {})}
+        if opts["lang"] not in ("en", "ja"):
+            opts["lang"] = "en"
         self.s3d_save(opts)
         if not pkg or pkg.get("kind") != "whatif":
             return {"ok": False, "error": "Paste or open a script package first."}
@@ -2758,14 +2760,14 @@ class Api:
             json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
                        "musicPrompt": opts["musicPrompt"], "package": pkg}, f, ensure_ascii=False, indent=1)
         progress("Timing the shots on the narration…", 0.3)
-        _, words = self._stick_words(voice, log)
-        words = whatif.spell_words(words, script)
+        _, words = self._stick_words(voice, log, opts["lang"])
+        words = whatif.spell_words(words, script, opts["lang"])
         dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
         root, _ = self._story_profile(opts)
         duration = whatif.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
                                  work=os.path.join(folder, "_work"), captions_on=opts["captions"],
                                  on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v),
-                                 should_cancel=cancel, log=log)
+                                 should_cancel=cancel, log=log, lang=opts["lang"])
         self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
         self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
@@ -2825,8 +2827,8 @@ class Api:
             self._emit("skLog", message=message)
         return progress, log
 
-    def _stick_words(self, wav, log):
-        segs, _ = smartcut.transcribe(wav, "small", os.path.join(facebook.DATA_DIR, "models"), None,
+    def _stick_words(self, wav, log, lang=None):
+        segs, _ = smartcut.transcribe(wav, "small", os.path.join(facebook.DATA_DIR, "models"), lang,
                                       lambda _v: None, self._edit_cancel.is_set, log)
         return segs, [(w["start"], w["end"], w["word"]) for seg in segs for w in seg["words"]]
 
