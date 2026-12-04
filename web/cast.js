@@ -51,7 +51,7 @@ function caPieceHtml(p, i) {
     <div class="ca-text" title="${esc(p.text)}">${esc(p.text)}</div>
     <div class="ca-btns"><button class="btn ghost sm ca-change"${missing ? " disabled" : ""}>Change</button>
       <button class="btn ghost sm ca-file">My file…</button>
-      ${missing || near ? `<button class="btn ghost sm ca-google" title="Search Google Images for this picture in your browser">Google Images</button>` : ""}</div></div>`;
+      <button class="btn ghost sm ca-google" title="Search Google Images for this picture in your browser">Google Images</button></div></div>`;
 }
 
 function caRenderPlan() {
