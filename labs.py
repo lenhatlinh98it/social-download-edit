@@ -360,13 +360,14 @@ class Session:
             self.page.go_back(wait_until="domcontentloaded")
             self.wait(1000)
 
-    def flow_add_reference(self, path):
+    def flow_add_reference(self, path, count=1):
         """Attach a picture to the prompt as a reference (keeps the character the same). It is uploaded to the
-        project once; after that it is only picked again from the project's uploads."""
+        project once; after that it is only picked again from the project's uploads. `count`: how many references
+        the prompt takes - nothing is added once that many are attached."""
         name = self._ref_name(path)
         try:
             self._back_to_project()
-            if self.page.evaluate(self._BAR_REFS_JS):
+            if self.page.evaluate(self._BAR_REFS_JS) >= count:
                 return  # still attached from the last prompt
             if self._pick_uploaded(name):
                 return
@@ -614,7 +615,7 @@ class Session:
         self.log("Flow agent is still drawing after 15 minutes - taking what is finished")
 
     def flow_pictures(self, jobs, refs, project_url=None, ratio="9:16", hires=True, on_picture=lambda *_: None, batch=6,
-                      on_project=lambda _url: None, agent=False):
+                      on_project=lambda _url: None, agent=False, all_refs=False):
         """`jobs`: [(prompt, dst)]. Sends prompts in batches (the reference pictures are uploaded once, then kept
         attached or picked again from the project's uploads), waits, saves the pictures. Returns the project URL and the
         jobs that failed (the caller may try them once more). `on_project` gets the project URL as soon as it is open,
@@ -657,8 +658,8 @@ class Session:
             else:
                 for i, (prompt, _) in enumerate(part):
                     self.check()
-                    for r in refs:
-                        self.flow_add_reference(r)
+                    for r in refs:  # all_refs: every one attached, not only the first
+                        self.flow_add_reference(r, len(refs) if all_refs else 1)
                     self.flow_submit(prompt)
                     self.log(f"Flow: picture {k + i + 1}/{len(jobs)} started")
             self.flow_wait_idle()
@@ -738,6 +739,44 @@ class Session:
 
     def tts(self, text, dst, voice="Knox", style=""):
         """Narrate `text` with a Gemini TTS voice in AI Studio and save the WAV to `dst`."""
+        self._tts_start(text, voice, style)
+        return self._tts_finish(dst)
+
+    def tts_many(self, jobs, voice="Knox", style="", tabs=3, on_done=lambda _k: None):
+        """`jobs`: [(text, dst)]. Up to `tabs` of them read at the same time, each in its own AI Studio tab: all are
+        started, then saved one by one. `on_done(k)` after job k is saved."""
+        main = self.page
+        pages = [main] + [main.context.new_page() for _ in range(min(tabs, len(jobs)) - 1)]
+        try:
+            for k in range(0, len(jobs), len(pages)):
+                batch = list(zip(pages, jobs[k:k + len(pages)]))
+                for pg, (text, _dst) in batch:
+                    self.page = pg
+                    pg.bring_to_front()
+                    self._tts_start(text, voice, style)
+                for i, (pg, (_text, dst)) in enumerate(batch):
+                    self.page = pg
+                    pg.bring_to_front()
+                    self._tts_finish(dst)
+                    on_done(k + i)
+        finally:
+            self.page = main
+            for pg in pages[1:]:
+                try:
+                    pg.close()
+                except PlaywrightError:
+                    pass
+
+    def _tts_quota(self):
+        """Stop at once when AI Studio says this account's quota is used up (it shows a dialog, nothing is read)."""
+        q = self.page.get_by_text(re.compile(r"Quota limit reached", re.I))
+        if q.count() and q.first.is_visible():
+            shot = self.snap("ai-studio-quota")
+            raise LabsError("AI Studio says this Google account's quota is used up. Run again later (the parts "
+                            "already read are kept) or pick another Chrome profile." + (f" | Screenshot: {shot}" if shot else ""))
+
+    def _tts_start(self, text, voice, style):
+        """Open AI Studio's speech page, set the voice and style, type the text and start the reading."""
         self.log(f"AI Studio: narrating {len(text.split())} words with {voice}…")
         p = self.page
         try:
@@ -815,11 +854,60 @@ class Session:
                 box.first.click()
                 p.keyboard.press("Control+Enter")
             dl = self.icon_button("download").or_(p.get_by_role("button", name=re.compile(r"download", re.I))).last
-            dl.wait_for(timeout=300000)
-            # the player bar (with its download button) shows as soon as the speech starts: wait until it is ready
-            p.wait_for_function("b => !b.disabled && b.getAttribute('aria-disabled') !== 'true'",
-                                arg=dl.element_handle(), timeout=300000)
             stop = p.get_by_role("button", name=re.compile(r"(^|\s)Stop$", re.I))
+            # a Run click sometimes does nothing (the text stays, no player shows up): try again if it has not started
+            for retry in ("ctrl", "click", None):
+                try:
+                    dl.or_(stop).first.wait_for(timeout=20000)
+                    break
+                except PlaywrightTimeout:
+                    self._tts_quota()
+                    if retry is None:
+                        shot = self.snap("ai-studio-run")
+                        raise LabsError("AI Studio did not start reading after three tries."
+                                        + (f" | Screenshot: {shot}" if shot else "")) from None
+                    self.log("AI Studio: Run did not start the reading - trying again")
+                    self.dismiss_intros()
+                    if retry == "ctrl":
+                        box.first.click()
+                        p.keyboard.press("Control+Enter")
+                    else:
+                        p.get_by_role("button", name=re.compile(r"^Run\b", re.I)).last.click(timeout=10000)
+        except LabsError:
+            raise
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Narrating in AI Studio", ex) from None
+
+    def _tts_finish(self, dst):
+        """Wait for the reading started on this page and save it to `dst`."""
+        p = self.page
+        try:
+            dl = self.icon_button("download").or_(p.get_by_role("button", name=re.compile(r"download", re.I))).last
+            stop = p.get_by_role("button", name=re.compile(r"(^|\s)Stop$", re.I))
+            end = time.time() + 300
+            while not (dl.count() and dl.is_visible()):
+                self._tts_quota()
+                if time.time() > end:
+                    shot = self.snap("ai-studio-download")
+                    raise LabsError("AI Studio did not finish the reading in 5 minutes."
+                                    + (f" | Screenshot: {shot}" if shot else ""))
+                self.wait(1000)
+            # the player bar (with its download button) shows as soon as the speech starts: wait until it is ready.
+            # Asked afresh every second: AI Studio redraws the bar when the speech is done, and a button found
+            # before that stays disabled for ever (the wait then hung with the speech ready on screen)
+            end = time.time() + 300
+            while True:
+                try:
+                    if dl.is_enabled(timeout=2000) and dl.get_attribute("aria-disabled", timeout=2000) != "true":
+                        break
+                except PlaywrightTimeout:
+                    pass
+                self._tts_quota()
+                if time.time() > end:
+                    shot = self.snap("ai-studio-download")
+                    raise LabsError("AI Studio's download button did not become ready in 5 minutes."
+                                    + (f" | Screenshot: {shot}" if shot else ""))
+                self.wait(1000)
             end = time.time() + 300
             while stop.count() and stop.first.is_visible() and time.time() < end:  # still generating
                 self.wait(1000)

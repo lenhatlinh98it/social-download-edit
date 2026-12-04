@@ -1,0 +1,1319 @@
+"""Cast Then & Now videos (owner edition): a long 16:9 video about the cast of a classic film, from a script package.
+
+1. gather: photos of each actor from Wikimedia Commons (with author and licence for the credits) and clips from YouTube
+   (scenes of the film, the actors' other films) and the film's trailer on Commons.
+2. scan: every clip is cut into shots; YuNet finds the faces, SFace tells which actor each one is (their photos are the
+   reference), PP-OCR finds title and credit text.
+3. plan: every stretch of the narration shows exactly what the package's visuals ask for (the actor young or old,
+   with the family, at an award, the film the words name). A piece with no such picture is marked for the user to
+   fill with their own file; the plan can be changed piece by piece before rendering.
+4. render: the pieces (photos with a slow zoom), a name card when an actor is introduced, captions, the voice.
+"""
+import base64
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import editor
+import smartcut
+import whatif
+
+W, H, FPS = 1920, 1080, 30
+UA = {"User-Agent": "ReelThenNow/1.0 (personal video tool)"}  # Wikimedia asks every client to name itself
+ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
+SFACE_FILE = "face_recognition_sface_2021dec.onnx"
+SFACE_URL = f"{ZOO}/face_recognition_sface/{SFACE_FILE}"
+TEXT_FILE = "text_detection_en_ppocrv3_2023may.onnx"
+TEXT_URL = f"{ZOO}/text_detection_ppocr/{TEXT_FILE}"
+MATCH = 0.40        # SFace cosine: 0.363 is its "same person" line; a little stricter for old film
+SURE = 0.45         # weaker matches were often the wrong person
+TEXT_MAX = 0.06     # share of the frame covered by text: more is a title card or credits
+TEXT_MAX_OTHER = 0.15  # ...for another film named in the story, whose uploads are mostly trailers with captions on
+CHANNEL_FONT = ("UTM Futura Extra.ttf", "UTM Futura Extra")  # the channel's font (file, family), where installed
+
+
+def _font_file(name):
+    """An installed font: for all users, or for this user only. "" when it is not installed."""
+    for d in (os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+              os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")):
+        if os.path.isfile(os.path.join(d, name)):
+            return os.path.join(d, name)
+    return ""
+
+
+def _ff_path(path):
+    """A path as ffmpeg's filters want it: forward slashes and the drive's colon escaped."""
+    return path.replace("\\", "/").replace(":", "\\:", 1)
+
+
+_CHANNEL = _font_file(CHANNEL_FONT[0])
+FONT = _ff_path(_CHANNEL or r"C:\Windows\Fonts\arialbd.ttf")    # name cards
+BLACK = _ff_path(_CHANNEL or r"C:\Windows\Fonts\ariblk.ttf")    # the big THEN / NOW labels
+CAPTION_FONT = (CHANNEL_FONT[1], 0) if _CHANNEL else ("Arial", 1)  # (family, synthetic bold) for the captions
+PHOTOS = 16         # photos per actor, spread over the years of their life
+CLIP_MAX = 420      # seconds: longer uploads are whole films or compilations
+CLIP_SHARE = 0.30   # after the hook, film footage plays for about this share of the time (more risks copyright claims)
+CLIP_SHARE_MAX = 0.40  # ...and never more than this, even to break a long run of pictures
+CLIP_LONGEST = 5.0  # after the hook a clip is 3-5 s; the hook's clips can be any length
+NEAR_YEARS = 3      # no photo of the exact moment: one of the actor this many years either side, marked for checking
+MAX_RUN = 3         # at most this many clips, or pictures, in a row (a picture of the film's scene breaks it up)
+
+
+class CastError(Exception):
+    pass
+
+
+def slug(name):
+    return re.sub(r"\W+", "_", name).strip("_")
+
+
+def imread(path):
+    """cv2.imread cannot open a path with non-ASCII characters on Windows: read the bytes ourselves."""
+    import cv2
+    import numpy as np
+    try:
+        return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, ValueError):
+        return None
+
+
+def _key(text):
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+# ---------- the package ----------
+def load_package(text):
+    """A Cast script package (JSON, written by Claude): the film, its cast, what to search for, and the narration."""
+    try:
+        p = json.loads(text)
+    except ValueError as ex:
+        raise ValueError(f"Not valid JSON: {ex}") from ex
+    if not isinstance(p, dict) or not isinstance(p.get("cast"), list):
+        raise ValueError("This is not a Cast package (it has no \"cast\" list).")
+    film = str(p.get("film") or "").strip()
+    script = str(p.get("script") or "").strip()
+    if not film or not script:
+        raise ValueError("The package needs the film's name (\"film\") and the narration (\"script\").")
+    cast = []
+    for c in p["cast"]:
+        name = str((c or {}).get("name") or "").strip()
+        if not name:
+            raise ValueError("Every cast member needs a \"name\".")
+        films = [{"name": str(f.get("name") or "").strip(), "query": str(f.get("query") or "").strip()}
+                 for f in c.get("films") or [] if isinstance(f, dict)]
+        born, died = c.get("born"), c.get("died")
+        cast.append({"name": name, "role": str(c.get("role") or "").strip(), "id": slug(name),
+                     "born": int(born) if str(born or "").isdigit() else None,
+                     "died": int(died) if str(died or "").isdigit() else None,
+                     "films": [f for f in films if f["name"] and f["query"]],
+                     "clips": [str(q).strip() for q in c.get("clips") or [] if str(q).strip()]})
+    if not cast:
+        raise ValueError("The cast list is empty.")
+    pkg = {"kind": "cast", "title": str(p.get("title") or f"{film} Cast: Then and Now").strip(), "film": film,
+           "year": str(p.get("year") or "").strip(), "script": script, "cast": cast,
+           "filmClips": [str(q).strip() for q in p.get("filmClips") or [] if str(q).strip()],
+           "commons": [str(q).strip() for q in p.get("commons") or [] if str(q).strip()],
+           "voice": str(p.get("voice") or "").strip(), "voiceStyle": str(p.get("voiceStyle") or "").strip(),
+           "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {}}
+    pkg["visuals"] = _visuals(p.get("visuals"), pkg)
+    return pkg
+
+
+def _visuals(items, pkg):
+    """What each stretch of the narration must show, from its first words to the next item's: the user's rule is that
+    the picture matches the words exactly (young or old, with the family, at an award, the film it names).
+      show "film"  - a scene of this film (with `who` in it when given; without: a scene with none of the cast)
+      show "clip"  - a scene of another film, `film` naming one of the cast's films
+      show "photo" - a photo of `who`; `age` [from, to] (needs their `born`) or `years` [from, to] the photo was taken;
+                     `search` a Commons search the photo must come from ("Leslie Nielsen Emmy"); `people` the least
+                     number of faces in it (2 for "with his wife")
+      show "thenNow" - the end of an actor's part: a still of `who` in this film beside their latest photo (or one from
+                     their last years, when the cast list gives the year they `died`), with THEN and NOW / DIED (year)
+      `card`: the actor's name card on its first picture; `note`: what the picture must show, in words, for checking."""
+    if not isinstance(items, list) or not items:
+        raise ValueError("The package needs \"visuals\": what every part of the narration shows.")
+    by_name = {c["name"].lower(): c for c in pkg["cast"]}
+    films = {_key(f["name"]): f["name"] for c in pkg["cast"] for f in c["films"]}
+    words = [_key(w) for w in pkg["script"].split()]
+    words = [w for w in words if w]
+    out, pos = [], 0
+    for n, v in enumerate(items, 1):
+        if not isinstance(v, dict):
+            raise ValueError(f"Visual {n} is not an object.")
+        frm = str(v.get("from") or "").strip()
+        want = [w for w in (_key(x) for x in frm.split()) if w]
+        at = next((j for j in range(pos, len(words) - len(want) + 1) if want and words[j:j + len(want)] == want), None)
+        if at is None:
+            raise ValueError(f"Visual {n}: “{frm}” is not in the narration (after visual {n - 1}).")
+        pos = at + 1
+        show = v.get("show")
+        if show not in ("film", "clip", "photo", "thenNow"):
+            raise ValueError(f"Visual {n}: \"show\" must be film, clip, photo or thenNow.")
+        who = by_name.get(str(v.get("who") or "").strip().lower())
+        if v.get("who") and not who:
+            raise ValueError(f"Visual {n}: {v['who']} is not in the cast list.")
+        if show in ("photo", "thenNow") and not who:
+            raise ValueError(f"Visual {n}: a {show} needs \"who\".")
+        tag = _key(pkg["film"])
+        if show == "clip":
+            tag = _key(v.get("film"))
+            if tag not in films:
+                raise ValueError(f"Visual {n}: “{v.get('film')}” is not one of the cast's films (add it to their \"films\").")
+        years = v.get("years")
+        if v.get("age") is not None:
+            if not who or not who["born"]:
+                raise ValueError(f"Visual {n}: \"age\" needs the actor's \"born\" year in the cast list.")
+            years = [who["born"] + int(a) for a in v["age"]]
+        if years is not None and (not isinstance(years, list) or len(years) != 2):
+            raise ValueError(f"Visual {n}: \"age\" and \"years\" are [from, to].")
+        out.append({"from": frm, "show": show, "who": who["id"] if who else None, "tag": tag,
+                    "years": [int(y) for y in years] if years else None, "search": str(v.get("search") or "").strip(),
+                    "people": int(v.get("people") or 1), "card": bool(v.get("card")),
+                    "note": str(v.get("note") or "").strip()})
+    return out
+
+
+# ---------- 1. gather ----------
+def _get(url):
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60))
+
+
+def _fetch(url, dst, cancel):
+    """Download one file; Commons answers 429 when asked too fast, so wait and try again."""
+    for wait in (1, 10, 30, 60):
+        if cancel():
+            raise CastError("Cancelled")
+        time.sleep(wait)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+                data = r.read()
+            with open(dst, "wb") as f:
+                f.write(data)
+            return True
+        except urllib.error.HTTPError as ex:
+            if ex.code != 429:
+                raise
+    return False
+
+
+def _clean_html(s):
+    return re.sub(r"\s+", " ", re.sub("<[^>]+>", "", s or "")).strip()
+
+
+def _year(md, title):
+    """The year the photo was taken: its date, else a year in its file name or description. None when unknown."""
+    for text in (_clean_html(md.get("DateTimeOriginal", {}).get("value")), title,
+                 _clean_html(md.get("ImageDescription", {}).get("value"))):
+        m = re.search(r"\b(18[6-9]\d|19\d\d|20[0-4]\d)\b", text or "")
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def commons_photos(name, folder, cancel, n=PHOTOS, search=None, prefix="photo"):
+    """Photos free to use (CC or public domain) with author, licence and the year taken. Without `search`: files whose
+    name names the person; with it: what Commons finds for those words (the face check says who is in them)."""
+    q = urllib.parse.urlencode({"action": "query", "generator": "search",
+                                "gsrsearch": f"{search} filetype:bitmap" if search else f'intitle:"{name}" filetype:bitmap',
+                                "gsrnamespace": 6, "gsrlimit": 40, "prop": "imageinfo", "iiprop": "url|size|extmetadata",
+                                "iiurlwidth": 1280, "format": "json"})  # a standard thumbnail size: served from cache, not throttled
+    pages = (_get("https://commons.wikimedia.org/w/api.php?" + q).get("query") or {}).get("pages", {}).values()
+    found, surname = [], name.split()[-1].lower()
+    for p in sorted(pages, key=lambda p: p.get("index", 0)):
+        ii = (p.get("imageinfo") or [{}])[0]
+        md = ii.get("extmetadata", {})
+        lic = md.get("LicenseShortName", {}).get("value", "")
+        if (not search and surname not in p["title"].lower()) or ii.get("height", 0) < 500 \
+                or not re.search(r"CC|Public domain|PD", lic, re.I):
+            continue
+        found.append((p, ii, md, lic))
+    if not search:  # one photo from every five years of their life first, then the rest: young and old both get in
+        seen, first, rest = set(), [], []
+        for f in found:
+            y = _year(f[2], f[0]["title"])
+            (rest if (y or 0) // 5 in seen else first).append(f)
+            seen.add((y or 0) // 5)
+        found = first + rest
+    got = []
+    for p, ii, md, lic in found:
+        dst = os.path.join(folder, f"{prefix}{len(got) + 1}.jpg")
+        if not _fetch(ii.get("thumburl") or ii["url"], dst, cancel) or not _fix_photo(dst):
+            continue
+        got.append({"file": dst, "title": p["title"], "license": lic, "author": _clean_html(md.get("Artist", {}).get("value")),
+                    "page": ii.get("descriptionurl", ""), "year": _year(md, p["title"]), "search": search or ""})
+        if len(got) >= n:
+            break
+    return got
+
+
+def commons_videos(film, folder, cancel, titles=()):
+    """The film's trailer (or other film files) on Commons: the titles the package names, else a search."""
+    if not titles:
+        q = urllib.parse.urlencode({"action": "query", "list": "search", "srsearch": f'intitle:"{film}" filetype:video',
+                                    "srnamespace": 6, "srlimit": 3, "format": "json"})
+        titles = [r["title"] for r in (_get("https://commons.wikimedia.org/w/api.php?" + q).get("query") or {}).get("search", [])]
+    got = []
+    for t in titles[:3]:
+        q = urllib.parse.urlencode({"action": "query", "titles": t, "prop": "imageinfo", "iiprop": "url|extmetadata", "format": "json"})
+        ii = (next(iter(_get("https://commons.wikimedia.org/w/api.php?" + q)["query"]["pages"].values())).get("imageinfo") or [None])[0]
+        if not ii:
+            continue
+        dst = os.path.join(folder, f"commons{len(got) + 1}{os.path.splitext(ii['url'])[1].lower() or '.webm'}")
+        if os.path.isfile(dst) or _fetch(ii["url"], dst, cancel):
+            got.append({"file": dst, "id": f"commons{len(got) + 1}", "title": t, "tag": film,
+                        "license": ii.get("extmetadata", {}).get("LicenseShortName", {}).get("value", ""),
+                        "page": ii.get("descriptionurl", "")})
+    return got
+
+
+def youtube(query, folder, must, cancel, log, n=1):
+    """The first `n` short uploads for a search whose title has `must` in it (the film's name)."""
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noprogress": True, "extract_flat": True}) as ydl:
+        found = ydl.extract_info(f"ytsearch{n * 5}:{query}", download=False).get("entries") or []
+    got = []
+    fmt = ("bv*[vcodec^=avc1][height<=720]+ba[ext=m4a]/b[vcodec^=avc1][height<=720]/"
+           "bv*[height<=720]+ba/b[height<=720]/b")
+    for e in found:
+        if cancel():
+            raise CastError("Cancelled")
+        dur, title = e.get("duration") or 0, e.get("title") or ""
+        if not dur or dur > CLIP_MAX or (must and _key(must) not in _key(title)):
+            continue
+        dst = os.path.join(folder, f"{e['id']}.mp4")
+        if not os.path.isfile(dst):
+            try:
+                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "merge_output_format": "mp4",
+                                       "outtmpl": dst, "noplaylist": True, "noprogress": True}) as ydl:
+                    ydl.download([f"https://www.youtube.com/watch?v={e['id']}"])
+            except yt_dlp.utils.DownloadError as ex:
+                log(f"  skipped {title[:60]}: {str(ex).splitlines()[0][:100]}")
+                continue
+        if os.path.isfile(dst):
+            got.append({"file": dst, "id": e["id"], "title": title, "channel": e.get("channel") or "", "tag": must})
+        if len(got) >= n:
+            break
+    return got
+
+
+def _readable(ff, fp, path, log):
+    """OpenCV reads H.264 here, not AV1 or VP9: re-encode those with this PC's encoder. Returns the .mp4 path."""
+    codec = subprocess.run([fp, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of",
+                            "csv=p=0", path], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           creationflags=editor.CREATE_NO_WINDOW).stdout.strip()
+    out = os.path.splitext(path)[0] + ".mp4"
+    if codec == "h264" and path == out:
+        return out
+    _, enc, pix = editor._encoder_args(ff, 1280, 720, 30)
+    tmp = os.path.splitext(path)[0] + ".tmp.mp4"
+    r = subprocess.run([ff, "-v", "error", "-y", "-i", path, "-an", "-vf", f"format={pix}"] + enc + [tmp],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=editor.CREATE_NO_WINDOW)
+    if r.returncode:
+        log(f"  can't read {os.path.basename(path)}: {r.stderr.strip()[-150:]}")
+        return None
+    os.remove(path)
+    os.replace(tmp, out)
+    return out
+
+
+def _fix_photo(path):
+    """Re-save through OpenCV: some JPEGs from Commons make ffmpeg loop forever. False when unreadable."""
+    import cv2
+    img = imread(path)
+    if img is None:
+        os.remove(path)
+        return False
+    cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(path)
+    return True
+
+
+TMDB = "https://api.themoviedb.org/3"
+TMDB_STILLS = ("backdrop", "still")  # tagged images of these kinds are scenes; posters are left out
+TMDB_V = 2                           # what fetched TMDB photos are like; older ones are fetched again
+
+
+def _tmdb(path, key, **params):
+    """A TMDB API call: a v3 API key goes in the query, a v4 read access token in the header."""
+    head = dict(UA)
+    if len(key) > 40:
+        head["Authorization"] = f"Bearer {key}"
+    else:
+        params["api_key"] = key
+    url = f"{TMDB}{path}?{urllib.parse.urlencode(params)}"
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=head), timeout=60))
+
+
+def tmdb_photos(name, key, folder, cancel, n=30):
+    """The actor's portraits on TMDB and the stills they are tagged in. A portrait has no date, so it only fits parts
+    that ask no age; a tagged still carries its film's release year."""
+    hits = _tmdb("/search/person", key, query=name).get("results", [])
+    hits = [h for h in hits if h.get("name", "").lower() == name.lower()] or hits[:1]
+    if not hits:
+        return []
+    pid = hits[0]["id"]
+    recs = [(im["file_path"], None, "portrait", "TMDB portrait")
+            for im in _tmdb(f"/person/{pid}/images", key).get("profiles", []) if im.get("height", 0) >= 500]
+    try:
+        tagged = _tmdb(f"/person/{pid}/tagged_images", key).get("results", [])
+    except (OSError, ValueError):
+        tagged = []
+    for im in tagged:
+        m = im.get("media") or {}
+        date = m.get("release_date") or m.get("first_air_date") or ""
+        if im.get("height", 0) >= 500 and im.get("image_type") in TMDB_STILLS:  # a poster is a title, not a photo
+            recs.append((im["file_path"], int(date[:4]) if date[:4].isdigit() else None, "tagged",
+                         m.get("title") or m.get("name") or "TMDB still"))
+    got = []
+    for fp, year, kind, title in recs[:n]:
+        dst = os.path.join(folder, f"t{len(got) + 1}{os.path.splitext(fp)[1] or '.jpg'}")
+        if not _fetch("https://image.tmdb.org/t/p/original" + fp, dst, cancel) or not _fix_photo(dst):
+            continue
+        got.append({"file": dst, "title": title, "license": "TMDB", "author": "", "source": "tmdb", "kind": kind,
+                    "page": f"https://www.themoviedb.org/person/{pid}", "year": year, "search": ""})
+    return got
+
+
+def photo_years(name, tmdb_key=""):
+    """Which photos of the actor the app will find (nothing downloaded): the years of their Commons photos and TMDB
+    stills, and how many undated TMDB portraits. For writing the visuals: ask only for years that exist."""
+    q = urllib.parse.urlencode({"action": "query", "generator": "search", "gsrsearch": f'intitle:"{name}" filetype:bitmap',
+                                "gsrnamespace": 6, "gsrlimit": 40, "prop": "imageinfo", "iiprop": "size|extmetadata",
+                                "format": "json"})
+    pages = (_get("https://commons.wikimedia.org/w/api.php?" + q).get("query") or {}).get("pages", {}).values()
+    surname, commons = name.split()[-1].lower(), []
+    for p in pages:
+        ii = (p.get("imageinfo") or [{}])[0]
+        md = ii.get("extmetadata", {})
+        if surname in p["title"].lower() and ii.get("height", 0) >= 500 \
+                and re.search(r"CC|Public domain|PD", md.get("LicenseShortName", {}).get("value", ""), re.I):
+            commons.append(_year(md, p["title"]))
+    out = {"commons": sorted(y or 0 for y in commons), "tmdb": [], "portraits": 0}
+    if tmdb_key:
+        hits = _tmdb("/search/person", tmdb_key, query=name).get("results", [])
+        hits = [h for h in hits if h.get("name", "").lower() == name.lower()] or hits[:1]
+        if hits:
+            pid = hits[0]["id"]
+            out["portraits"] = len(_tmdb(f"/person/{pid}/images", tmdb_key).get("profiles", []))
+            for im in _tmdb(f"/person/{pid}/tagged_images", tmdb_key).get("results", []):
+                if im.get("image_type") not in TMDB_STILLS:
+                    continue
+                m = im.get("media") or {}
+                date = m.get("release_date") or m.get("first_air_date") or ""
+                out["tmdb"].append(int(date[:4]) if date[:4].isdigit() else 0)
+            out["tmdb"].sort()
+    return out
+
+
+def gather(pkg, folder, ff, fp, log, progress, cancel, tmdb_key=""):
+    """Photos and clips for every actor and the film, kept in `folder`/src; sources.json lists them (and is reused,
+    so a second run only fetches what is missing)."""
+    path = os.path.join(folder, "sources.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            src = json.load(f)
+    except (OSError, ValueError):
+        src = {}
+    jobs = [("film", None)] + [(c["id"], c) for c in pkg["cast"]]
+    for k, (who, c) in enumerate(jobs):
+        progress(f"Finding photos and clips ({k + 1}/{len(jobs)}): {c['name'] if c else pkg['film']}…", 0.02 + 0.2 * k / len(jobs))
+        item = src.setdefault(who, {"photos": [], "clips": [], "queries": []})
+        sub = os.path.join(folder, "src", who)
+        os.makedirs(sub, exist_ok=True)
+        if c and (not item["photos"] or item.get("spread") != PHOTOS):  # fetched before photos were spread over the years
+            try:
+                item["photos"] = commons_photos(c["name"], sub, cancel)
+                item["searches"] = []
+                item.pop("tmdb", None)
+                item["spread"] = PHOTOS
+            except (OSError, ValueError, KeyError) as ex:
+                log(f"  Commons photos of {c['name']}: {ex}")
+            log(f"{c['name']}: {len(item['photos'])} photo(s) on Wikimedia Commons, years: "
+                + ", ".join(str(p["year"] or "?") for p in item["photos"]))
+        if c and tmdb_key and item.get("tmdb") != TMDB_V:  # not yet, or fetched when posters still got in
+            try:
+                found = tmdb_photos(c["name"], tmdb_key, sub, cancel)
+                item["photos"] = [p for p in item["photos"] if p.get("source") != "tmdb"] + found
+                item["tmdb"] = TMDB_V
+                log(f"{c['name']}: {len(found)} photo(s) on TMDB, years: "
+                    + ", ".join(str(p["year"] or "?") for p in found))
+            except (OSError, ValueError, KeyError) as ex:
+                log(f"  TMDB photos of {c['name']}: {ex}")
+        for v in pkg["visuals"] if c else []:  # the photos one part of the story asks for: "with his wife", "Emmy"…
+            if v["who"] != who or not v["search"] or v["search"] in item.setdefault("searches", []):
+                continue
+            try:
+                found = commons_photos(c["name"], sub, cancel, 6, v["search"], f"s{len(item['searches']) + 1}_")
+            except (OSError, ValueError, KeyError) as ex:
+                log(f"  Commons search “{v['search']}”: {ex}")
+                continue
+            item["photos"] += found
+            item["searches"].append(v["search"])
+            log(f"Commons “{v['search']}”: {len(found)} photo(s)")
+        queries = ([(q, pkg["film"], 3) for q in pkg["filmClips"]] if not c else
+                   [(q, pkg["film"], 2) for q in c["clips"]] + [(f["query"], f["name"], 1) for f in c["films"]])
+        if not c and "commons" not in item["queries"]:
+            try:
+                item["clips"] += commons_videos(pkg["film"], sub, cancel, pkg["commons"])
+            except (OSError, ValueError, KeyError) as ex:
+                log(f"  Commons trailer: {ex}")
+            item["queries"].append("commons")
+        have = {x["id"] for v in src.values() for x in v["clips"]}
+        for q, must, n in queries:
+            if q in item["queries"]:
+                continue
+            try:
+                new = [x for x in youtube(q, sub, must, cancel, log, n) if x["id"] not in have]
+            except CastError:
+                raise
+            except Exception as ex:  # noqa: BLE001 - one failed search must not stop the others
+                log(f"  YouTube search “{q}”: {str(ex).splitlines()[0][:120]}")
+                continue
+            item["clips"] += new
+            have |= {x["id"] for x in new}
+            item["queries"].append(q)
+            log(f"“{q}”: " + (", ".join(x["title"][:50] for x in new) or "nothing usable"))
+        for x in item["clips"]:
+            if os.path.isfile(x["file"]) and not x.get("checked"):
+                x["file"] = _readable(ff, fp, x["file"], log)
+                x["checked"] = bool(x["file"])
+        item["clips"] = [x for x in item["clips"] if x.get("file") and os.path.isfile(x["file"])]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(src, f, ensure_ascii=False, indent=1)
+    return src
+
+
+# ---------- 2. scan ----------
+def _model(models_dir, name, url):
+    path = os.path.join(models_dir, name)
+    if not os.path.isfile(path):
+        os.makedirs(models_dir, exist_ok=True)
+        urllib.request.urlretrieve(url, path + ".part")
+        os.replace(path + ".part", path)
+    return path
+
+
+class Eyes:
+    """Faces (YuNet), who they are (SFace against the actors' photos) and on-screen text (PP-OCR)."""
+
+    def __init__(self, models_dir):
+        import cv2
+        self.cv2 = cv2
+        self.yunet = smartcut.ensure_yunet(models_dir)
+        self.rec = cv2.FaceRecognizerSF.create(_model(models_dir, SFACE_FILE, SFACE_URL), "")
+        self.text = cv2.dnn_TextDetectionModel_DB(_model(models_dir, TEXT_FILE, TEXT_URL))
+        self.text.setBinaryThreshold(0.3).setPolygonThreshold(0.5).setMaxCandidates(200).setUnclipRatio(2.0)
+        self.text.setInputParams(1.0 / 255.0, (736, 736), (122.67891434, 116.66876762, 104.00698793), True)
+        self.refs = {}
+
+    def faces(self, img, thr=0.75):
+        """[(unit SFace feature, share of the frame, box)] for every face big enough to compare."""
+        import numpy as np
+        h, w = img.shape[:2]
+        k = 640 / max(h, w)
+        small = self.cv2.resize(img, (int(w * k), int(h * k))) if k < 1 else img
+        k = min(k, 1)
+        det = self.cv2.FaceDetectorYN.create(self.yunet, "", (small.shape[1], small.shape[0]), thr)
+        _, found = det.detect(small)
+        out = []
+        for f in (found if found is not None else []):
+            if f[2] < 28:
+                continue
+            feat = self.rec.feature(self.rec.alignCrop(small, f)).flatten()
+            out.append((feat / np.linalg.norm(feat), float(f[2] * f[3]) / (small.shape[0] * small.shape[1]), f[:4] / k))
+        return out
+
+    def who_is(self, feat):
+        best, score = None, MATCH
+        for who, feats in self.refs.items():
+            s = max((float(feat @ r) for r in feats), default=0)
+            if s > score:
+                best, score = who, s
+        return best, score
+
+    def text_share(self, img):
+        return self.text_info(img)[0]
+
+    def text_info(self, img):
+        """(share of the frame covered by text, whether text sits in a corner: a channel's logo or watermark)."""
+        boxes, _ = self.text.detect(self.cv2.resize(img, (736, 736)))
+        share = sum(self.cv2.contourArea(b.astype("float32")) for b in boxes) / (736 * 736)
+        corner = any((cx < 0.3 * 736 or cx > 0.7 * 736) and (cy < 0.15 * 736 or cy > 0.85 * 736)
+                     for cx, cy in (b.reshape(-1, 2).mean(0) for b in boxes))
+        return share, corner
+
+    def learn(self, actors):
+        """Each actor's face from their photos. In group photos keep the face that looks like their other photos;
+        a stranger in the photo set (it matches none of the others) is dropped."""
+        import numpy as np
+        for who, files in actors.items():
+            per = [self.faces(img, .45) for img in (imread(p) for p in files) if img is not None]
+            single = [f[0][0] for f in per if len(f) == 1]
+            if not single:
+                allf = [x[0] for f in per for x in f]
+                if allf:
+                    single = [max(allf, key=lambda a: sum(float(a @ b) > MATCH for b in allf))]
+            mean = np.mean(single, 0) if single else None
+            feats = list(single)
+            for f in per:
+                if len(f) > 1 and mean is not None:
+                    best = max(f, key=lambda x: float(x[0] @ mean))
+                    if float(best[0] @ mean) > MATCH:
+                        feats.append(best[0])
+            if len(feats) > 2:
+                feats = [f for i, f in enumerate(feats) if any(float(f @ g) > MATCH for j, g in enumerate(feats) if j != i)]
+            self.refs[who] = feats
+
+    def frame(self, path, t):
+        c = self.cv2.VideoCapture(path)
+        c.set(self.cv2.CAP_PROP_POS_MSEC, t * 1000)
+        ok, img = c.read()
+        c.release()
+        return img if ok else None
+
+    def shots(self, path, cancel, step=0.5):
+        """Shots of one clip: a new shot where the middle of the picture jumps (letterbox bars hide nothing there).
+        Frames are read in order (seeking is not exact in every file), one every `step` seconds."""
+        import numpy as np
+        cv2 = self.cv2
+        cap = cv2.VideoCapture(path)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 25
+        every = max(1, round(fps * step))
+        out, cur, prev, t, n = [], None, None, 0.0, -1
+        while True:
+            n += 1
+            if not cap.grab():
+                break
+            if n % every:
+                continue
+            if cancel():
+                raise CastError("Cancelled")
+            ok, img = cap.retrieve()
+            if not ok:
+                break
+            t = n / fps
+            h, w = img.shape[:2]
+            mid = cv2.resize(cv2.cvtColor(img[h // 5:h - h // 5, w // 8:w - w // 8], cv2.COLOR_BGR2GRAY), (64, 36)).astype(np.float32)
+            cut = prev is None or float(np.mean(np.abs(mid - prev))) > 28
+            prev = mid
+            if cut:
+                if cur:
+                    cur["end"] = t
+                    out.append(cur)
+                cur = {"start": t, "end": None, "who": {}, "face": 0.0, "faces": 0}
+            fs = self.faces(img)
+            cur["faces"] = max(cur["faces"], len(fs))
+            for feat, area, _box in fs:
+                name, s = self.who_is(feat)
+                cur["face"] = max(cur["face"], area)
+                if name:
+                    cur["who"][name] = max(cur["who"].get(name, 0), round(float(s), 3))
+        cap.release()
+        if cur:
+            cur["end"] = t
+            out.append(cur)
+        return [s for s in out if s["end"] - s["start"] >= 1.0]
+
+
+def photo_files(src, who):
+    """The photos to learn the actor's face from: not film stills they are only tagged in, often with others."""
+    return [p["file"] for p in src.get(who, {}).get("photos", []) if os.path.isfile(p["file"]) and p.get("kind") != "tagged"]
+
+
+def scan(pkg, folder, src, eyes, log, progress, cancel):
+    """Every clip's shots with who is in them. Kept per clip in shots/, and redone when the photos change."""
+    eyes.learn({c["id"]: photo_files(src, c["id"]) for c in pkg["cast"]})
+    for c in pkg["cast"]:
+        log(f"{c['name']}: {len(eyes.refs.get(c['id'], []))} reference face(s)")
+    refs_key = hashlib.sha1(json.dumps({k: [round(float(x), 4) for f in v for x in f[:8]] for k, v in eyes.refs.items()},
+                                       sort_keys=True).encode()).hexdigest()[:12]
+    clips = [(who, x) for who, v in src.items() for x in v["clips"]]
+    os.makedirs(os.path.join(folder, "shots"), exist_ok=True)
+    out = []
+    for k, (who, x) in enumerate(clips):
+        progress(f"Looking for the actors in the clips ({k + 1}/{len(clips)})…", 0.22 + 0.33 * k / max(1, len(clips)))
+        cache = os.path.join(folder, "shots", f"{x['id']}.json")
+        try:
+            with open(cache, encoding="utf-8") as f:
+                got = json.load(f)
+            if got.get("refs") != refs_key:
+                raise ValueError
+            ss = got["shots"]
+        except (OSError, ValueError, KeyError):
+            ss = eyes.shots(x["file"], cancel)
+            with open(cache, "w", encoding="utf-8") as f:
+                json.dump({"refs": refs_key, "shots": ss}, f)
+        for s in ss:
+            s.update(file=x["file"], tag=x.get("tag") or "", owner=who, trailer="trailer" in x.get("title", "").lower())
+        out += ss
+        log(f"{x.get('title', x['id'])[:60]}: {len(ss)} shots, "
+            + ", ".join(f"{c['name'].split()[-1]} {sum(1 for s in ss if s['who'].get(c['id'], 0) >= SURE)}" for c in pkg["cast"]))
+    return out
+
+
+# ---------- 3. plan ----------
+REQ = ("t0", "t1", "show", "who", "tag", "years", "search", "people", "card", "note", "v", "text", "hook")
+
+
+def frame_at(path, t):
+    import cv2
+    c = cv2.VideoCapture(path)
+    c.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+    ok, img = c.read()
+    c.release()
+    return img if ok else None
+
+
+def thumb(p, w=320):
+    """A small JPEG of a piece (the middle of the part of the clip we use, or the photo) as a data: URL; "" if none."""
+    import cv2
+    import numpy as np
+    if p.get("kind") not in ("clip", "photo", "still", "thenNow") or not p.get("file"):
+        return ""
+    img = frame_at(p["file"], p.get("ss", 0) + (p["t1"] - p["t0"]) / 2) if p["kind"] == "clip" else imread(p["file"])
+    h = w * 9 // 16
+    canvas = np.zeros((h, w, 3), np.uint8)
+    if img is not None:
+        k = min(w / img.shape[1], h / img.shape[0])
+        small = cv2.resize(img, (max(1, int(img.shape[1] * k)), max(1, int(img.shape[0] * k))), interpolation=cv2.INTER_AREA)
+        y, x = (h - small.shape[0]) // 2, (w - small.shape[1]) // 2
+        canvas[y:y + small.shape[0], x:x + small.shape[1]] = small
+    ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+class Planner:
+    """A picture for every piece of the narration that shows exactly what its visual asks for, never the same shot or
+    photo twice. A piece with no such picture is left "missing" for the user to fill: never a generic stand-in."""
+
+    def __init__(self, pkg, src, shots, eyes, stills_dir):
+        import numpy as np
+        self.np, self.pkg, self.eyes, self.stills_dir = np, pkg, eyes, stills_dir
+        self.shots = [dict(s, who={k: v for k, v in s["who"].items() if v >= SURE}) for s in shots]
+        self.names = {c["id"]: (c["name"].upper(), c["role"]) for c in pkg["cast"]}
+        self._bad, self._looks, self._corner = {}, {}, False
+        self.photos = {c["id"]: self._distinct(self._of_actor(
+            [p for p in src.get(c["id"], {}).get("photos", []) if os.path.isfile(p["file"])], c["id"])) for c in pkg["cast"]}
+
+    # what a shot or photo shows
+    def frame(self, path, t):
+        return frame_at(path, t)
+
+    def card(self, img):
+        """(a card or black frame, the share covered by text). A card is one flat colour with text on it; a soft
+        black-and-white scene is flat too, without text."""
+        np = self.np
+        h, w = img.shape[:2]
+        mid = img[h // 6:h - h // 6, w // 10:w - w // 10]
+        med = np.median(mid.reshape(-1, 3), 0)
+        flat = float(np.mean(np.all(np.abs(mid.astype(int) - med) < 28, 2)))
+        b, g, r = med
+        share, corner = self.eyes.text_info(img)
+        self._corner = corner   # read by clean(): text in a corner does not spoil a shot, it only asks for a look
+        return (mid.mean() < 24 or flat > 0.97 or (flat > 0.55 and share > 0.02) or (g > r + 40 and g > b + 40)), share
+
+    def bad(self, s, text_max=TEXT_MAX):
+        """Rating and title cards, black frames, credits, a trailer's first seconds. A long shot (often several
+        scenes run together by a fade) is judged only in the part that is used: see clean()."""
+        key = (s["file"], s["start"])
+        if key not in self._bad:
+            verdict, text = s.get("trailer") and s["start"] < 6, 0.0
+            for f in (0.25, 0.5, 0.75) if s["end"] - s["start"] <= 8 else ():
+                img = None if verdict else self.frame(s["file"], s["start"] + (s["end"] - s["start"]) * f)
+                if img is not None:
+                    is_card, share = self.card(img)
+                    verdict, text = verdict or is_card, max(text, share)
+            self._bad[key] = (bool(verdict), text)
+        verdict, text = self._bad[key]
+        return verdict or text > text_max
+
+    def look(self, s):
+        """A small normalised picture of the shot: the same scene in another upload looks the same."""
+        key = (s["file"], s["start"])
+        if key not in self._looks:
+            np, cv2 = self.np, self.eyes.cv2
+            img = self.frame(s["file"], (s["start"] + s["end"]) / 2)
+            g = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (48, 27)).astype(np.float32) if img is not None else np.zeros((27, 48), np.float32)
+            self._looks[key] = (g - g.mean()) / (g.std() + 1e-6)
+        return self._looks[key]
+
+    def shows(self, path, t, who):
+        img = self.frame(path, t)
+        return img is not None and any(self.eyes.who_is(e)[0] == who for e, _a, _b in self.eyes.faces(img))
+
+    def best_window(self, s, d, who):
+        """Where in the shot to start: around the biggest face of `who` (or any face), not an empty wall."""
+        best, t, score = None, s["start"], -1
+        while t + 0.01 < s["end"]:
+            img = self.frame(s["file"], t)
+            if img is not None:
+                for feat, area, _box in self.eyes.faces(img):
+                    v = area * (3 if who and self.eyes.who_is(feat)[0] == who else 1)
+                    if v > score:
+                        best, score = t, v
+            t += 0.5
+        if best is None:
+            best = (s["start"] + s["end"]) / 2
+        return max(s["start"], min(best - d / 2, s["end"] - d))
+
+    def clean(self, s, ss, d, text_max=TEXT_MAX):
+        """(usable, what the user should check in it): no card or credits, and no more text than allowed. Words on
+        the picture (allowed for another film's trailer) or a logo in a corner are fine but asked to be checked."""
+        why = ""
+        for t in (ss + 0.1, ss + d / 2, ss + d - 0.1):
+            img = self.frame(s["file"], t)
+            if img is not None:
+                is_card, share = self.card(img)
+                if is_card or share > text_max:
+                    return False, ""
+                if share > TEXT_MAX:
+                    why = "words on the picture"
+                elif self._corner and not why:
+                    why = "a logo or watermark in a corner"
+        return True, why
+
+    def _of_actor(self, recs, who):
+        """Only photos where the actor's own face is found (a file name can say the name and show a comic page),
+        with the number of faces in them."""
+        out = []
+        for r in recs:
+            img = imread(r["file"])
+            fs = self.eyes.faces(img, .5) if img is not None else []
+            if any(self.eyes.who_is(e)[0] == who for e, _a, _b in fs):
+                out.append(dict(r, faces=len(fs)))
+        return out
+
+    def _distinct(self, recs):
+        """The same photo twice (another crop, another upload) scores ~0.9 in SFace, two photos of one person less."""
+        keep, seen = [], []
+        for r in recs:
+            img = imread(r["file"])
+            fs = self.eyes.faces(img, .5) if img is not None else []
+            e = max(fs, key=lambda q: q[1])[0] if fs else None
+            if e is None or all(float(e @ o) < 0.85 for o in seen):
+                keep.append(r)
+                if e is not None:
+                    seen.append(e)
+        return keep
+
+    # picking
+    def clip(self, pred, piece, plan, skip, key=lambda s: -s["face"], face=True):
+        """The best shot that is long enough, unused, not near a used one, not the same scene again, clean of text
+        in the part we use, and showing the piece's actor in the middle when it was picked for them (`face`)."""
+        d, who = piece["t1"] - piece["t0"], piece["who"]
+        text_max = TEXT_MAX_OTHER if piece["show"] == "clip" else TEXT_MAX
+        clips = [dict(p, file=p.get("clip") or p["file"]) for p in plan  # stills come from shots too
+                 if p and p["kind"] in ("clip", "still") and not p.get("custom")]
+        used = {(p["file"], p["src"]) for p in clips}
+        looks = [self.look({"file": p["file"], "start": p["src"], "end": p["srcend"]}) for p in clips]
+        pool = sorted((s for s in self.shots if pred(s) and s["end"] - s["start"] >= d - 0.1
+                       and (s["file"], s["start"]) not in used and (s["file"], s["start"]) not in skip
+                       and all(not (s["file"] == p["file"] and abs(s["start"] - p["src"]) < 8) for p in clips)), key=key)
+        backup = None   # a usable shot with something to check: taken only when no clean one is found
+        for s in pool[:40]:
+            if self.bad(s, text_max) or any(float(self.np.mean(self.look(s) * o)) > 0.85 for o in looks):
+                continue
+            best = self.best_window(s, d, who)
+            lo, hi = s["start"], max(s["start"], s["end"] - d)
+            # around the face first; a long shot can run into a fade or a card, so then try its other parts
+            tries = dict.fromkeys(round(min(hi, max(lo, t)), 2) for t in (best, best - d / 2, best + d / 2, lo, hi))
+            for ss in tries:
+                ok, why = self.clean(s, ss, d, text_max)
+                if not ok:
+                    continue
+                if face and who and who in s["who"] and not self.shows(s["file"], ss + d / 2, who):
+                    continue
+                if piece["card"] and not (self.shows(s["file"], ss + 0.2, who) and self.shows(s["file"], ss + d - 0.2, who)):
+                    continue
+                got = {"kind": "clip", "file": s["file"], "src": s["start"], "srcend": s["end"], "ss": round(ss, 3)}
+                if not why:
+                    return got
+                backup = backup or dict(got, near=True, why=why)
+                break
+        return backup
+
+    def photo(self, piece, plan, skip):
+        """A photo of the actor that meets the piece's ask: from its Commons search, taken in its years (a photo
+        with no known date never counts as young or old), with enough people in it."""
+        used = {p["file"] for p in plan if p and p["kind"] == "photo"}
+
+        def find(search, years, people):
+            for r in self.photos.get(piece["who"], []):
+                if r["file"] in used or r["file"] in skip:
+                    continue
+                if search and r.get("search") != search:
+                    continue
+                if years and not (r.get("year") and years[0] <= r["year"] <= years[1]):
+                    continue
+                if r.get("faces", 1) < people:
+                    continue
+                return r
+            return None
+
+        r = find(piece["search"], piece["years"], piece["people"])
+        if r:
+            return {"kind": "photo", "file": r["file"], "year": r.get("year")}
+        # nothing shows that moment (the wedding, the award): the actor in those years, marked for the user to check
+        if piece["years"]:
+            r = find("", [piece["years"][0] - NEAR_YEARS, piece["years"][1] + NEAR_YEARS], 1)
+            if r:
+                return {"kind": "photo", "file": r["file"], "year": r.get("year"), "near": True,
+                        "why": "a photo from those years, not of that moment"}
+        return None
+
+    def still(self, got, piece):
+        """A frame of the chosen shot as a picture (shown with the slow zoom): the scene the words name, without
+        playing more film than the share allows."""
+        os.makedirs(self.stills_dir, exist_ok=True)
+        t = got["ss"] + (piece["t1"] - piece["t0"]) / 2
+        img = self.frame(got["file"], t)
+        if img is None:
+            return None
+        dst = os.path.join(self.stills_dir, hashlib.sha1(f"{got['file']}|{t:.2f}".encode()).hexdigest()[:16] + ".jpg")
+        self.eyes.cv2.imencode(".jpg", img, [self.eyes.cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(dst)
+        return dict(got, kind="still", clip=got["file"], file=dst)
+
+    def then_now(self, piece, plan, skip):
+        """The actor in this film (a still of their biggest face in its clips, else a photo from the film's years)
+        beside their latest dated photo - from their last years when they died."""
+        who = piece["who"]
+        actor = next(c for c in self.pkg["cast"] if c["id"] == who)
+        short = dict(piece, show="film", t1=piece["t0"] + 2.0, card=False, hook=False)
+        got = self._film(short, plan, skip)
+        then = (self.still(got, short) or {}).get("file", "") if got else ""
+        year = int(self.pkg["year"]) if str(self.pkg["year"]).isdigit() else None
+        if not then and year:
+            r = self.photo(dict(short, show="photo", years=[year - 5, year + 5], search="", people=1), plan, skip)
+            then = r["file"] if r else ""
+        dated = sorted((r for r in self.photos.get(who, []) if r.get("year") and r["file"] != then
+                        and (not actor["died"] or r["year"] <= actor["died"])
+                        and r["year"] >= (year or 0) + 10), key=lambda r: -r["year"])  # NOW: not the film's years
+        used = {p.get("file") for p in plan if p}
+        now = next((r for r in dated if r["file"] not in used), dated[0] if dated else None)
+        p = {"kind": "thenNow", "file": "", "then": then, "now": now["file"] if now else "",
+             "year": now["year"] if now else None, "label": f"DIED ({actor['died']})" if actor["died"] else "NOW"}
+        return compose(p, self.stills_dir, self.eyes, who)
+
+    def pick(self, piece, plan, skip=frozenset(), still=False):
+        if piece["show"] == "thenNow":
+            return self.then_now(piece, plan, skip)
+        if piece["show"] == "photo":
+            return self.photo(piece, plan, skip)
+        got = self._film(piece, plan, skip)
+        return self.still(got, piece) if got and still else got
+
+    def _film(self, piece, plan, skip):
+        who, tag = piece["who"], piece["tag"]
+        same = lambda s: _key(s["tag"]) == tag  # noqa: E731
+        T = lambda pred, key=lambda s: -s["face"], face=True: self.clip(pred, piece, plan, skip, key, face)  # noqa: E731
+        if piece["show"] == "film":   # this film: with the actor in it, or (no actor named) a scene with none of the cast
+            if who:
+                return T(lambda s: same(s) and who in s["who"])
+            return T(lambda s: same(s) and not s["who"], key=lambda s: (s["faces"], s["start"])) or T(same)
+        # another film: the actor in it if we can see them, else any scene of that film
+        got = T(lambda s: same(s) and who in s["who"]) if who else None
+        if got or not who:
+            return got or T(same, face=False)
+        got = T(same, face=False)
+        name = next(c["name"] for c in self.pkg["cast"] if c["id"] == who)
+        return dict(got, near=True, why=f"{name} is not in this scene") if got else None
+
+    def pieces(self, words, log=lambda _m: None):
+        """The narration cut where each visual's words start. The hook (everything before the first actor's name
+        card) is film, in clips of any length; after it a stretch of film is cut into clips of 3-5 s, and a stretch of
+        photos into pictures of ~5.5 s."""
+        edl, _end = whatif.cut_list({"shots": [(v["from"], i) for i, v in enumerate(self.pkg["visuals"])]}, words, log)
+        hook_end = next((t0 for i, t0, _t1 in edl if self.pkg["visuals"][i]["card"]), 30.0)
+        out = []
+        for i, t0, t1 in edl:
+            v = self.pkg["visuals"][i]
+            hook = bool(t0 < hook_end - 0.01)  # numpy floats from Whisper would make it a numpy bool, which JSON refuses
+            d = t1 - t0
+            n = (1 if v["show"] == "thenNow" else max(1, round(d / 6)) if hook
+                 else -(-d // CLIP_LONGEST) if v["show"] != "photo" else max(1, round(d / 5.5)))
+            n = int(n)
+            for k in range(n):
+                a, b = t0 + d * k / n, t0 + d * (k + 1) / n
+                text = " ".join(w[2] for w in words if a - 0.05 <= w[0] < b - 0.05)
+                out.append(dict({x: v[x] for x in ("show", "who", "tag", "years", "search", "people", "note")},
+                                t0=round(a, 3), t1=round(b, 3), card=v["card"] and k == 0, v=i, text=text, hook=hook))
+        return out
+
+    def plan(self, pieces, progress=lambda _t, _v: None, cancel=lambda: False):
+        plan, played = [], 0.0
+        hook_end = next((p["t0"] for p in pieces if not p["hook"]), 0.0)
+        for i, piece in enumerate(pieces):
+            if cancel():
+                raise CastError("Cancelled")
+            progress(f"Choosing the pictures ({i + 1}/{len(pieces)})…", 0.6 + 0.35 * i / max(1, len(pieces)))
+            # after the hook: film plays for about its share of the time, and pictures of one kind don't run on (two
+            # or three in a row is fine, five is boring) - the scene the words name is otherwise shown as a still
+            d = piece["t1"] - piece["t0"]
+            elapsed = piece["t1"] - hook_end
+            run_clip = run_other = 0
+            for p in reversed(plan):
+                if p.get("hook") or (p["kind"] == "clip") != (plan[-1]["kind"] == "clip"):
+                    break
+                run_clip, run_other = (run_clip + 1, 0) if p["kind"] == "clip" else (0, run_other + 1)
+            over = played + d > CLIP_SHARE * elapsed
+            still = not piece["hook"] and (run_clip >= MAX_RUN or (over and (run_other < MAX_RUN
+                                                                             or played + d > CLIP_SHARE_MAX * elapsed)))
+            got = self.pick(piece, plan, still=still)
+            if got and got["kind"] == "clip" and not piece["hook"]:
+                played += d
+            last = plan[-1] if plan else None
+            if not got and last and last["v"] == piece["v"] and last["kind"] in ("photo", "missing"):
+                last["t1"] = piece["t1"]   # no second photo that fits: the first stays on longer, or one gap to fill, not three
+                last["text"] += " " + piece["text"]
+                continue
+            plan.append(self.piece(piece, got))
+        return plan
+
+    def piece(self, piece, got):
+        p = dict(piece, **(got or {"kind": "missing", "file": ""}))
+        if piece["card"]:
+            p["name"] = self.names[piece["who"]]
+        return p
+
+    def change(self, plan, i):
+        """Another picture that meets the same ask: not one shown anywhere in the video, nor one this piece had."""
+        old = plan[i]
+        seen = old.get("seen", []) + ([[old.get("clip") or old["file"], old.get("src")]] if old["file"] else [])
+        skip = {(f, s) for f, s in seen} | {f for f, s in seen if s is None}  # clips and stills by shot, photos by file
+        others = plan[:i] + [None] + plan[i + 1:]
+        piece = {k: old.get(k) for k in REQ}
+        got = self.pick(piece, others, skip, still=old["kind"] == "still")
+        if not got:
+            return None
+        new = self.piece(piece, got)
+        new["seen"] = seen
+        return new
+
+    def thumb(self, p):
+        return thumb(p)
+
+
+def _trim_black(img):
+    """Cut the black bars a frame of a film (letterbox, pillarbox) or a scan has round it."""
+    rows = (img.max(axis=2) > 24).mean(axis=1) > 0.05
+    cols = (img.max(axis=2) > 24).mean(axis=0) > 0.05
+    if rows.sum() < img.shape[0] * 0.3 or cols.sum() < img.shape[1] * 0.3:
+        return img
+    y0, y1 = rows.argmax(), len(rows) - rows[::-1].argmax()
+    x0, x1 = cols.argmax(), len(cols) - cols[::-1].argmax()
+    return img[y0:y1, x0:x1]
+
+
+def compose(p, folder, eyes=None, who=None):
+    """Then & now as one 16:9 picture: each photo cropped to its half around the biggest face (a half with no photo yet
+    is left dark). Sets p["file"]; the labels are drawn when the video is made."""
+    import cv2
+    import numpy as np
+    canvas = np.full((H, W, 3), 18, np.uint8)
+    for half, x0 in (("then", 0), ("now", W // 2)):
+        img = imread(p[half]) if p.get(half) else None
+        if img is None:
+            continue
+        img = _trim_black(img)
+        hw = W // 2
+        k = max(hw / img.shape[1], H / img.shape[0])
+        img = cv2.resize(img, (max(hw, round(img.shape[1] * k)), max(H, round(img.shape[0] * k))), interpolation=cv2.INTER_AREA)
+        cx, cy = img.shape[1] / 2, img.shape[0] * 0.4
+        faces = eyes.faces(img, .5) if eyes else []
+        faces = [f for f in faces if who and eyes.who_is(f[0])[0] == who] or faces  # the actor, not whoever is biggest
+        if faces:
+            _f, _a, (bx, by, bw, bh) = max(faces, key=lambda q: q[1])
+            cx, cy = bx + bw / 2, by + bh / 2 + bh * 0.6   # the face in the upper part, the label under it
+        x = int(min(max(cx - hw / 2, 0), img.shape[1] - hw))
+        y = int(min(max(cy - H / 2, 0), img.shape[0] - H))
+        canvas[:, x0:x0 + hw] = img[y:y + H, x:x + hw]
+    canvas[:, W // 2 - 3:W // 2 + 3] = 0
+    os.makedirs(folder, exist_ok=True)
+    key = hashlib.sha1(f"{p.get('then')}|{p.get('now')}".encode()).hexdigest()[:16]
+    p["file"] = os.path.join(folder, f"thennow_{key}.jpg")
+    cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(p["file"])
+    return p
+
+
+def own_half(piece, half, path, folder, eyes=None):
+    """The user's own photo for one half of a then & now piece."""
+    if half not in ("then", "now") or piece.get("kind") != "thenNow":
+        raise CastError("Only a then & now piece has halves.")
+    new = dict(piece, **{half: path})
+    return compose(new, folder, eyes, piece.get("who"))
+
+
+def own_file(piece, path):
+    """The user's own picture or video for a piece (the "My file" button), used as it is."""
+    kind = "clip" if os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi") else "photo"
+    new = {k: piece[k] for k in REQ if k in piece}
+    new.update(kind=kind, file=path, custom=True, ss=0.0, src=0.0, srcend=0.0, seen=piece.get("seen", []))
+    if piece.get("name"):
+        new["name"] = piece["name"]
+    return new
+
+
+def download_own(url, folder):
+    """A picture dragged in from the browser: its address, a Google Images result's original address, or the data:
+    URL of a thumbnail, saved in `folder`."""
+    m = re.search(r"[?&]imgurl=([^&]+)", url)
+    if m:
+        url = urllib.parse.unquote(m.group(1))
+    os.makedirs(folder, exist_ok=True)
+    dst = os.path.join(folder, hashlib.sha1(url.encode()).hexdigest()[:16] + ".jpg")
+    if url.startswith("data:image/"):
+        with open(dst, "wb") as f:
+            f.write(base64.b64decode(url.split(",", 1)[1]))
+    elif re.match(r"https?://", url):
+        _fetch(url, dst, lambda: False)
+    else:
+        raise CastError("Drop a picture, or a picture's address.")
+    if not _fix_photo(dst):
+        raise CastError("That address is not a picture. Open the picture in the browser first, then drag it.")
+    return dst
+
+
+# ---------- thumbnail ----------
+THUMB_CAST = 4  # actors on the thumbnail: more would be too small to tell apart
+
+
+def thumbnail_refs(pkg, plan, work):
+    """The references Flow draws the thumbnail from: every actor's THEN | NOW picture of the video's ending, one
+    reference each (a shared sheet mixed the faces up), and a wide frame of the film for the set. Returns (the actors'
+    pictures, set, the actors as cast entries); the set is "" when the plan has no picture of the film itself."""
+    import cv2
+    pairs = [p for p in plan if p["kind"] == "thenNow" and p.get("then") and p.get("now") and os.path.isfile(p["file"])]
+    if not pairs:
+        raise CastError("No then & now ending is ready yet: fill them in the plan first")
+    pairs = pairs[:THUMB_CAST]
+    os.makedirs(work, exist_ok=True)
+    actors = []
+    for k, p in enumerate(pairs):
+        actors.append(os.path.join(work, f"actor{k + 1}.jpg"))
+        cv2.imencode(".jpg", imread(p["file"]), [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(actors[-1])
+    film = pkg["film"].lower()
+    best, set_path = -1.0, ""
+    for p in plan:  # the film's own scenes, the wide ones without a named actor first
+        if p["kind"] not in ("clip", "still") or (p.get("tag") or "").lower() != film:
+            continue
+        img = frame_at(p["file"], p.get("ss", 0) + (p["t1"] - p["t0"]) / 2) if p["kind"] == "clip" else imread(p["file"])
+        if img is None:
+            continue
+        img = _trim_black(img)
+        score = float(img.mean()) + (60 if not p.get("who") else 0) + (30 if p.get("people", 1) != 1 else 0)
+        if score > best:
+            best, set_path = score, os.path.join(work, "cast_set.jpg")
+            cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(set_path)
+    who = [dict(next(c for c in pkg["cast"] if c["id"] == p["who"]), nowYear=p.get("year")) for p in pairs]
+    return actors, set_path, who
+
+
+def thumbnail_prompt(pkg, who, has_set):
+    """Kept short: Flow's prompt box is typed into, and a long prompt runs out of time."""
+    year = pkg.get("year") or ""
+    then_age = lambda c: f"{int(year) - c['born']}" if year and c.get("born") else "young"  # noqa: E731
+    # the later photo's age: its year, else (a photo picked by hand) the last years of life, else today
+    now_age = lambda c: (f"{(c.get('nowYear') or c.get('died') or time.localtime().tm_year) - c['born']}"  # noqa: E731
+                         if c.get("born") else "old")
+    refs = "; ".join(f"ref {k + 1}: {c['name']}, about {then_age(c)} then and {now_age(c)} later"
+                     for k, c in enumerate(who))
+    dead = [c["name"] for c in who if c.get("died")]
+    lines = [
+        f"Photorealistic 16:9 YouTube thumbnail: the cast of {pkg['film']}{f' ({year})' if year else ''}, then and now.",
+        f"Each reference shows one actor: film still left, later photo right ({refs}).",
+        "Show each actor twice, young on the left and old on the right of the pair, as large waist-up figures, the "
+        "pairs side by side filling the frame from edge to edge, heads in the upper half, bodies cut by the bottom edge. Faces exactly as in the "
+        "references. The old figures look their age: wrinkles, grey hair, never younger.",
+        ("Background: the place in the last reference" if has_set else f"Background: a famous set of {pkg['film']}")
+        + ", softly blurred. One real photo with the same light on everyone, not a collage.",
+    ]
+    if dead:
+        lines.append(f"{' and '.join(dead)} died: only the OLD figure of {'that actor' if len(dead) == 1 else 'each'} "
+                     "has big, clearly visible white angel wings spreading from the shoulders and a thin golden halo almost "
+                     "touching the hair. Young "
+                     "figures and living actors have no wings or halo.")
+    lines.append("No text, letters or logos.")
+    return " ".join(lines)
+
+
+def thumbnail_title(ff, src, dst, film, year, work):
+    """The title over the drawn picture in the channel's font, as on the channel's thumbnails: the film and its year
+    in white, "CAST - THEN AND NOW" in yellow under it, both outlined in black. A 1280 x 720 JPEG."""
+    os.makedirs(work, exist_ok=True)
+    top = f"{film} ({year})".upper() if year else film.upper()
+    low = "CAST - THEN AND NOW"
+    with open(os.path.join(work, "thumb_top.txt"), "w", encoding="utf-8") as f:
+        f.write(top)
+    with open(os.path.join(work, "thumb_low.txt"), "w", encoding="utf-8") as f:
+        f.write(low)
+    fit = lambda text, most: min(most, int(1180 / (len(text) * 0.66)))  # noqa: E731 - about the font's letter width
+    f2 = fit(low, 96)
+    f1 = min(fit(top, 104), round(f2 * 1.1))
+    y2 = 720 - 34 - f2
+    y1 = y2 - f1 - 14
+    text = lambda fn, size, y, col: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
+                                     f"borderw={max(5, size // 12)}:bordercolor=black:x=(w-tw)/2:y={y}")
+    _run([ff, "-v", "error", "-y", "-i", src, "-vf",
+          "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
+          + text("thumb_top.txt", f1, y1, "white") + "," + text("thumb_low.txt", f2, y2, "0xffe600"),
+          "-frames:v", "1", "-q:v", "2", dst], cwd=work)
+    return dst
+
+
+# ---------- 4. render ----------
+END_CARD = 15.0  # seconds after the narration: thanks and subscribe, room for YouTube's end screen (5-20 s)
+
+
+def _end_card(ff, plan, work, enc, pix):
+    """The closing card: the video's last film picture blurred and darkened, "THANKS FOR WATCHING" and "SUBSCRIBE"
+    in the channel font, high in the frame (YouTube's end screen elements go in the middle and below). "" if the plan
+    has no picture to make it from."""
+    src = (next((p for p in reversed(plan) if p["kind"] in ("clip", "still")), None)
+           or next((p for p in reversed(plan) if p.get("file") and p["kind"] != "missing"), None))
+    if not src:
+        return ""
+    t = src.get("ss", 0) + (src["t1"] - src["t0"]) / 2 if src["kind"] == "clip" else 0
+    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, "end1"]).encode()).hexdigest()[:16]
+    out = os.path.join(work, f"endcard_{key}.mp4")
+    if os.path.isfile(out) and os.path.getsize(out) > 1000:
+        return out
+    bg = os.path.join(work, f"endcard_{key}.jpg")
+    if src["kind"] == "clip":
+        _run([ff, "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", src["file"], "-frames:v", "1", "-q:v", "2", bg], cwd=work)
+    else:
+        bg = src["file"]
+    for fn, text in (("end_thanks.txt", "THANKS FOR WATCHING"), ("end_sub.txt", "SUBSCRIBE"),
+                     ("end_more.txt", "for more casts, then and now")):
+        with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
+            f.write(text)
+    frames = int(END_CARD * FPS)
+    txt = lambda fn, size, col, y, t0: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
+                                        f"borderw={max(4, size // 14)}:bordercolor=black:x=(W-tw)/2:"
+                                        f"y={y}+max(0\\,({t0}+0.45-t)*200):alpha='min(1\\,max(0\\,(t-{t0})/0.4))'")
+    vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=25,"
+          f"colorchannelmixer=rr=.45:gg=.45:bb=.45,scale={2 * W}:{2 * H},"
+          f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
+          f"{txt('end_thanks.txt', 110, 'white', 90, 0.3)},{txt('end_sub.txt', 150, '0xffe600', 215, 0.9)},"
+          f"{txt('end_more.txt', 50, 'white', 385, 1.4)},format={pix}")
+    tmp = out + ".tmp.mp4"
+    _run([ff, "-v", "error", "-y", "-loop", "1", "-i", bg, "-vf", vf, "-frames:v", str(frames),
+          "-t", f"{END_CARD:.3f}"] + enc + [tmp], cwd=work)
+    os.replace(tmp, out)
+    return out
+
+
+def _run(cmd, cwd=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL, cwd=cwd,
+                       creationflags=editor.CREATE_NO_WINDOW)  # no console window flashing up for every ffmpeg run
+    if r.returncode:
+        raise CastError(r.stderr.strip()[-600:])
+
+
+def _ts(t):
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda _v: None, cancel=lambda: False):
+    """The pieces one by one (kept in `work`, so a changed piece is the only one made again), then captions and voice."""
+    missing = [str(n + 1) for n, p in enumerate(plan)
+               if p["kind"] == "missing" or (p["kind"] == "thenNow" and not (p.get("then") and p.get("now")))]
+    if missing:
+        raise CastError("No picture yet for piece " + ", ".join(missing) + ": choose a file for each with My file.")
+    os.makedirs(work, exist_ok=True)
+    _, enc, pix = editor._encoder_args(ff, W, H, FPS)
+    fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS}"
+    parts = []
+    for n, p in enumerate(plan):
+        if cancel():
+            raise CastError("Cancelled")
+        d = p["t1"] - p["t0"]
+        key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"),
+                                       p.get("label")]).encode()).hexdigest()[:16]
+        out = os.path.join(work, f"piece_{key}.mp4")
+        parts.append(out)
+        progress(n / len(plan))
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            continue
+        name = ""
+        if p.get("name"):
+            big, role = p["name"]
+            for fn, text in ((f"name_{key}.txt", big), (f"role_{key}.txt", f"as {role}" if role else "")):
+                with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
+                    f.write(text)
+            name = (f",drawbox=x=80:y={H - 300}:w=1000:h=170:color=black@0.6:t=fill,"
+                    f"drawtext=fontfile='{FONT}':textfile=name_{key}.txt:x=110:y={H - 280}:fontsize=72:fontcolor=white,"
+                    f"drawtext=fontfile='{FONT}':textfile=role_{key}.txt:x=112:y={H - 195}:fontsize=40:fontcolor=0xffd34d")
+        tmp = out + ".tmp.mp4"
+        if p["kind"] == "clip":
+            _run([ff, "-v", "error", "-y", "-ss", f"{p['ss']:.2f}", "-i", p["file"], "-t", f"{d:.3f}", "-an",
+                  "-vf", fit + ",tpad=stop_mode=clone:stop_duration=10" + name + f",format={pix}",
+                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+        elif p["kind"] == "thenNow":
+            frames = int(d * FPS) + 1
+            for fn, text in ((f"then_{key}.txt", "THEN"), (f"now_{key}.txt", p.get("label") or "NOW")):
+                with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
+                    f.write(text)
+            # each label rises into place and fades in, NOW a moment after THEN
+            lab = lambda fn, cx, col, t0: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize=120:fontcolor={col}:"  # noqa: E731
+                                           f"borderw=9:bordercolor=black:x={cx}-tw/2:"
+                                           f"y=H-200+max(0\\,({t0}+0.45-t)*260):alpha='min(1\\,max(0\\,(t-{t0})/0.35))'")
+            vf = (f"scale={2 * W}:{2 * H},zoompan=z='1+0.04*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                  f":d={frames}:s={W}x{H}:fps={FPS},{lab(f'then_{key}.txt', W // 4, 'white', 0.3)},"
+                  f"{lab(f'now_{key}.txt', 3 * W // 4, '0xffe600', 0.8)},format={pix}")
+            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", p["file"], "-vf", vf, "-frames:v", str(frames),
+                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+        else:
+            frames = int(d * FPS) + 1
+            kb = (f"[0]format=rgb24,split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                  f"gblur=sigma=30,colorchannelmixer=rr=.7:gg=.7:bb=.7[bg];"
+                  f"[b]scale={W - 80}:{H - 60}:force_original_aspect_ratio=decrease[ph];"
+                  f"[bg][ph]overlay=(W-w)/2:(H-h)/2,scale={2 * W}:{2 * H},"
+                  f"zoompan=z='1+0.10*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS}"
+                  + name + f",format={pix}")
+            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", p["file"], "-filter_complex", kb, "-frames:v", str(frames),
+                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+        os.replace(tmp, out)
+    end = _end_card(ff, plan, work, enc, pix)
+    if end:
+        parts.append(end)
+    with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
+        f.writelines(f"file '{os.path.basename(x)}'\n" for x in parts)
+    _run([ff, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "silent.mp4"], cwd=work)
+    vf = f"format={pix}"
+    if captions_on:
+        ass = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "", "[V4+ Styles]",
+               "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, "
+               "Shadow, Alignment, MarginV",
+               f"Style: C,{CAPTION_FONT[0]},52,&H00FFFFFF,&H00000000,&H64000000,{CAPTION_FONT[1]},1,4,1,2,60", "",
+               "[Events]", "Format: Layer, Start, End, Style, Text"]
+        ass += [f"Dialogue: 0,{_ts(c[0])},{_ts(c[1])},C,{c[2]}" for c in whatif.captions([tuple(w) for w in words])]
+        with open(os.path.join(work, "caps.ass"), "w", encoding="utf-8") as f:
+            f.write("\n".join(ass))
+        vf = "subtitles=caps.ass" + (f":fontsdir='{_ff_path(os.path.dirname(_CHANNEL))}'" if _CHANNEL else "") + "," + vf
+    progress(0.97)
+    _run([ff, "-v", "error", "-y", "-i", "silent.mp4", "-i", voice, "-vf", vf, "-map", "0:v", "-map", "1:a"] + enc
+         + ["-af", "loudnorm=I=-14:TP=-1.5,apad", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-shortest", dst],
+         cwd=work)  # loudnorm works at 192 kHz: back to the usual 48 kHz; apad: silence under the end card
+    for f in glob.glob(os.path.join(work, "piece_*.mp4")) + glob.glob(os.path.join(work, "endcard_*.mp4")):
+        if f not in parts:  # pieces no longer in the plan
+            os.remove(f)
+    return (plan[-1]["t1"] + (END_CARD if end else 0)) if plan else 0
+
+
+def credits(src):
+    """Photo credits for the description: every CC photo with its author and licence."""
+    lines = []
+    for v in src.values():
+        for p in v.get("photos", []):
+            if p.get("author") and not re.search(r"public domain|^pd|cc0", p.get("license", ""), re.I):
+                lines.append(f"\"{p['title'][5:].rsplit('.', 1)[0]}\" by {p['author']}, {p['license']}")
+    if any(p.get("source") == "tmdb" for v in src.values() for p in v.get("photos", [])):
+        lines.append("Some images from TMDB (themoviedb.org). This product uses the TMDB API but is not endorsed or "
+                     "certified by TMDB.")
+    return lines
