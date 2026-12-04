@@ -325,6 +325,10 @@ input:focus { border-color: rgba(139,92,246,.7); box-shadow: 0 0 0 4px rgba(139,
 .tt-root .mono { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 4px; max-height: 42%; overflow-y: auto; }
 .tt-list.grow { flex: 1; min-height: 0; max-height: none; padding-bottom: 20px; }
+/* Settings has more cards than a small window fits: the whole tab scrolls, the posts list keeps a usable height */
+#view-tiktok { overflow-y: auto; }
+#view-tiktok > * { flex-shrink: 0; }
+#view-tiktok .tt-list.grow { min-height: 240px; }
 .tt-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; background: var(--glass); border: 1px solid var(--stroke); }
 .tt-row .tt-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-row .tt-sub { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -592,12 +596,13 @@ input[type="color"] { width: 34px; height: 30px; padding: 2px; border-radius: 8p
 .music-box:not(.on) .music-head .icon-btn, .music-box:not(.on) .music-ctl, .music-box.on > .btn { display: none; }
 
 /* editor modes: Edit / Batch / Merge */
-.batch-only, .merge-only, .sc-only, .st-only, .sk-only, .s3-only { display: none !important; }
+.batch-only, .merge-only, .sc-only, .st-only, .sk-only, .s3-only, .ca-only { display: none !important; }
 #view-editor[data-mode="batch"] .batch-only, #view-editor[data-mode="merge"] .merge-only,
 #view-editor[data-mode="smartcut"] .sc-only { display: grid !important; }
 #view-editor[data-mode="story"] .st-only { display: grid !important; }
 #view-editor[data-mode="stickman"] .sk-only { display: grid !important; }
 #view-editor[data-mode="s3d"] .s3-only { display: grid !important; }
+#view-editor[data-mode="cast"] .ca-only { display: grid !important; }
 #view-editor:not([data-mode="edit"]) .edit-only { display: none !important; }
 .ed-modes { flex: none; }
 .ed-spacer { flex: 1; }
@@ -816,6 +821,30 @@ input[type="range"] { margin: 0; min-width: 0; }
 .st-scene .fidx { padding-top: 6px; }
 .sk-only [hidden] { display: none !important; }
 .s3-only [hidden] { display: none !important; }
+.ca-only [hidden] { display: none !important; }
+.ca-cast { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.ca-cast span { padding: 3px 9px; border: 1px solid var(--stroke); border-radius: 999px; background: rgba(0,0,0,.12); }
+.ca-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.ca-piece { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--stroke); border-radius: 10px;
+  background: rgba(0,0,0,.12); font-size: 11.5px; }
+.ca-piece img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #000; display: block; }
+.ca-piece .ca-meta { display: flex; gap: 6px; align-items: center; }
+.ca-piece .ca-kind { padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.08); }
+.ca-piece .ca-name { color: #ffd34d; }
+.ca-piece .ca-text { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ca-piece .btn { height: 26px; font-size: 11.5px; flex: 1; }
+.ca-piece .ca-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.ca-piece .ca-btns .btn { flex: 1 1 auto; min-width: 0; }
+.ca-piece .ca-need { color: #9fd0ff; }
+.ca-piece .ca-why { color: #ffd34d; font-size: 12px; }
+.ca-piece.ca-missing { border-color: rgba(255, 90, 90, .7); background: rgba(255, 60, 60, .08); }
+.ca-piece.ca-near { border-color: rgba(255, 200, 60, .75); background: rgba(255, 190, 40, .07); }
+.ca-piece.ca-drop { outline: 2px dashed var(--accent, #8b7bff); outline-offset: 2px; }
+.ca-piece .ca-hole { aspect-ratio: 16 / 9; display: grid; place-items: center; text-align: center; padding: 8px;
+  border: 1px dashed rgba(255, 90, 90, .7); border-radius: 6px; color: #ff9a9a; }
+.ca-piece .ca-hole.ca-nothumb { border-color: var(--stroke); color: var(--muted); overflow-wrap: anywhere; }
+.ca-piece.ca-busy { opacity: .5; pointer-events: none; }
+#caPrepare, #caStart { flex: 1 1 100%; }
 .s3-shot { display: grid; grid-template-columns: 28px 1fr auto auto; gap: 8px; align-items: center; }
 .s3-shot input { height: 32px; font-size: 12.5px; }
 .s3-shot select { height: 32px; font-size: 12px; }

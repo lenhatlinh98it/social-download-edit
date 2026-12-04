@@ -48,8 +48,9 @@ try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome p
     import stickman
     import stock
     import story
+    import cast
 except ImportError:
-    labs = whatif = stickman = stock = story = None
+    labs = whatif = stickman = stock = story = cast = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -88,10 +89,12 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
-                "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d"}
+                "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d",
+                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
-                "_stick_character_task", "_s3d_render_task"}
+                "_stick_character_task", "_s3d_render_task", "_cast_prepare_task", "_cast_thumbnail_task"}
+CAST_TTS_TABS = 3  # AI Studio tabs reading a Cast narration at the same time
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
               **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
@@ -193,6 +196,12 @@ def pixabay_key(settings=None):
     """The Pixabay API key (Settings tab); an older one saved with the Story options still counts."""
     settings = settings if settings is not None else load_settings()
     return (settings.get("pixabayKey") or (settings.get("story") or {}).get("pixabayKey") or "").strip()
+
+
+def tmdb_key(settings=None):
+    """The TMDB API key or read access token (Settings tab): more actor photos for the Cast tab."""
+    settings = settings if settings is not None else load_settings()
+    return (settings.get("tmdbKey") or "").strip()
 
 
 def gemini_keys(settings=None):
@@ -1150,6 +1159,13 @@ class Api:
         if detect_kind(url or ""):
             webbrowser.open(url)
 
+    def cast_search_images(self, words):
+        """Google Images for one piece's words, in the default browser (the Cast tab's Google Images button)."""
+        words = " ".join(str(words or "").split())[:200]
+        if words:
+            webbrowser.open("https://www.google.com/search?tbm=isch&q=" + urllib.parse.quote(words))
+        return {"ok": bool(words)}
+
     def reveal_file(self, path):
         """Open the file's folder in Explorer with the file selected.
         Not `explorer /select,<path>` from a list: Python quotes the whole "/select,..." argument when the path has
@@ -1555,6 +1571,13 @@ class Api:
         if key is not None:
             save_setting("pixabayKey", key.strip())
         key = pixabay_key()
+        return {"hasKey": bool(key), "key": hashtags.masked(key) if key else ""}
+
+    def tmdb_settings(self, key=None):
+        """Read, or set when given ("" removes it), the TMDB key for the Cast tab's actor photos."""
+        if key is not None:
+            save_setting("tmdbKey", key.strip())
+        key = tmdb_key()
         return {"hasKey": bool(key), "key": hashtags.masked(key) if key else ""}
 
     def tt_set_country(self, profile_dir, country):
@@ -2771,6 +2794,350 @@ class Api:
         self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
         self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- Cast: classic film cast "then and now" videos (cast.py) ----------
+    CAST_DEFAULTS = {"profile": "", "voice": "Riko", "voiceStyle": "Confident documentary narrator for a classic-Hollywood "
+                     "'cast then and now' video: clear, engaging and brisk, keeps the momentum, short pauses only, a touch "
+                     "of warmth on the sad parts.", "captions": True}
+
+    def _cast_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Cast Then and Now")
+
+    def _cast_folder(self, title):
+        # plain ASCII: OpenCV cannot open video files under a path with other characters on Windows
+        name = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9 ()&,.'-]", " ", title)).strip(" .")
+        return os.path.join(self._cast_root(), safe_name(name, fallback="Cast", limit=80))
+
+    def cast_state(self):
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.CAST_DEFAULTS, **(s.get("cast") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root)}
+
+    def cast_save(self, opts):
+        save_setting("cast", {**self.CAST_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.CAST_DEFAULTS}})
+        return {"ok": True}
+
+    def _cast_logger(self):
+        def progress(text, value=None):
+            self._emit("caProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "cast", message)
+            self._emit("caLog", message=message)
+        return progress, log
+
+    def cast_package(self, text):
+        """A Cast script package pasted or opened in the Cast tab (written by Claude). With a plan made before for
+        the same title and narration, that plan comes back too, so it can be checked and rendered again."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            pkg = cast.load_package(text)
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        return {"ok": True, "package": pkg, **self._cast_saved_plan(pkg)}
+
+    def _cast_saved_plan(self, pkg):
+        try:
+            proj = self._cast_project(pkg["title"])
+        except (OSError, ValueError):
+            return {}
+        if proj.get("script") != pkg["script"] or not proj.get("plan"):
+            return {}
+        return {"plan": [{k: v for k, v in p.items() if k != "seen"} for p in proj["plan"]], "thumbs": proj.get("thumbs", [])}
+
+    def cast_open_package(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Script package (*.json;*.txt)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            with open(picked[0], encoding="utf-8-sig") as f:
+                return self.cast_package(f.read())
+        except OSError as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def cast_prepare(self, pkg, opts):
+        """Step 2: find the photos and clips, narrate, time the words and choose a picture for every sentence."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.CAST_DEFAULTS, **(opts or {})}
+        self.cast_save(opts)
+        if not pkg or pkg.get("kind") != "cast":
+            return {"ok": False, "error": "Paste or open a Cast script package first."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._cast_prepare_task, pkg, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _cast_eyes(self):
+        return cast.Eyes(os.path.join(facebook.DATA_DIR, "models"))
+
+    def _cast_project(self, title):
+        with open(os.path.join(self._cast_folder(title), "project.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _cast_write(self, folder, proj):
+        """Written whole to a temporary file first: a failed write never leaves a half project.json behind."""
+        path = os.path.join(folder, "project.json")
+        text = json.dumps(proj, ensure_ascii=False, indent=1)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(path + ".tmp", path)
+
+    def _cast_prepare_task(self, pkg, opts):
+        """Photos and clips (Commons, YouTube), who is in every shot, the voice (AI Studio), the word timing (Whisper)
+        and a picture for every sentence. The plan is shown for checking before anything is rendered."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._cast_logger()
+        ffmpeg, ffprobe = self._tools()
+        folder = self._cast_folder(pkg["title"])
+        os.makedirs(folder, exist_ok=True)
+        try:
+            old = self._cast_project(pkg["title"])
+        except (OSError, ValueError):
+            old = {}
+        src = cast.gather(pkg, folder, ffmpeg, ffprobe, log, progress, cancel, tmdb_key())
+        eyes = self._cast_eyes()
+        shots = cast.scan(pkg, folder, src, eyes, log, progress, cancel)
+        voice = os.path.join(folder, "voice.wav")
+        script = pkg["script"]
+        words = old.get("words")
+        if (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
+                or old.get("voiceStyle") != opts["voiceStyle"]):
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                chunks = story.narration_chunks([{"text": t} for t in story._sentences(script)])
+                parts, todo = [], []
+                for k, text in enumerate(chunks):
+                    part = os.path.join(folder, f"voice_part{k + 1}.wav")
+                    # a run that stopped halfway left its finished parts: keep each one whose words and voice match
+                    key = json.dumps([text, opts["voice"], opts["voiceStyle"]], ensure_ascii=False)
+                    try:
+                        with open(part + ".txt", encoding="utf-8") as f:
+                            done = f.read() == key and os.path.getsize(part) > 0
+                    except OSError:
+                        done = False
+                    if done:
+                        log(f"Voice part {k + 1}/{len(chunks)}: made before, kept")
+                    else:
+                        todo.append((k, text, part, key))
+                    parts.append(part)
+
+                def saved(i):  # one part is on disk: note what it says, so a later run keeps it
+                    _k, _, part, key = todo[i]
+                    with open(part + ".txt", "w", encoding="utf-8") as f:
+                        f.write(key)
+                    progress(f"Narrating in AI Studio ({len(chunks) - len(todo) + i + 1}/{len(chunks)} parts)…",
+                             0.55 + 0.03 * (len(chunks) - len(todo) + i + 1) / len(chunks))
+
+                if todo:
+                    progress(f"Narrating in AI Studio ({len(chunks) - len(todo)}/{len(chunks)} parts)…", 0.55)
+                    s.tts_many([(text, part) for _, text, part, _ in todo], opts["voice"], opts["voiceStyle"],
+                               tabs=CAST_TTS_TABS, on_done=saved)
+                story.join_audio(ffmpeg, parts, voice)
+                for part in parts:
+                    os.remove(part)
+                    os.remove(part + ".txt")
+            words = None
+        if not words:
+            progress("Timing the narration…", 0.58)
+            _, words = self._stick_words(voice, log, "en")
+            words = whatif.spell_words(words, script)
+        planner = cast.Planner(pkg, src, shots, eyes, os.path.join(folder, "stills"))
+        plan = planner.plan(planner.pieces(words, log), progress, cancel)
+        progress("Making the preview pictures…", 0.96)
+        thumbs = [planner.thumb(p) for p in plan]
+        self._cast_planner = (pkg["title"], planner)
+        self._cast_write(folder, {"title": pkg["title"], "script": script, "voice": opts["voice"],
+                                  "voiceStyle": opts["voiceStyle"], "package": pkg, "words": [list(w) for w in words],
+                                  "plan": plan, "thumbs": thumbs})
+        with open(os.path.join(folder, "credits.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(cast.credits(src)))
+        count = {k: sum(1 for p in plan if p["kind"] == k) for k in ("clip", "still", "photo", "missing")}
+        film = sum(p["t1"] - p["t0"] for p in plan if p["kind"] == "clip") / max(1, plan[-1]["t1"])
+        log(f"Plan: {len(plan)} pieces ({count['clip']} clips, {count['still']} film stills, {count['photo']} photos, "
+            f"{count['missing']} with no matching picture), film plays {film:.0%} of {words[-1][1] / 60:.1f} min")
+        progress("Plan ready: check the pictures, change any you don't like, then render", 1)
+        self._emit("caPlan", plan=[{k: v for k, v in p.items() if k != "seen"} for p in plan], thumbs=thumbs)
+
+    def cast_change(self, title, index):
+        """Another picture for one piece of the plan (the Change button under its preview)."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if self._busy:
+            return {"ok": False, "error": "Wait for the running task to finish."}
+        try:
+            proj = self._cast_project(title)
+            plan = proj["plan"]
+            index = int(index)
+            if not 0 <= index < len(plan):
+                raise ValueError("No such piece.")
+            cached = getattr(self, "_cast_planner", None)
+            if cached and cached[0] == title:
+                planner = cached[1]
+            else:  # the app was restarted: the shots and photos are kept on disk
+                folder = self._cast_folder(title)
+                with open(os.path.join(folder, "sources.json"), encoding="utf-8") as f:
+                    src = json.load(f)
+                eyes = self._cast_eyes()
+                shots = cast.scan(proj["package"], folder, src, eyes, lambda _m: None, lambda *_a: None, lambda: False)
+                planner = cast.Planner(proj["package"], src, shots, eyes, os.path.join(folder, "stills"))
+                self._cast_planner = (title, planner)
+            new = planner.change(plan, index)
+        except (OSError, ValueError, KeyError, cast.CastError) as ex:
+            return {"ok": False, "error": str(ex)}
+        if not new:
+            return {"ok": False, "error": "No other picture that matches what this piece needs: use My file."}
+        plan[index] = new
+        proj["thumbs"][index] = thumb = planner.thumb(new)
+        self._cast_write(self._cast_folder(title), proj)
+        return {"ok": True, "piece": {k: v for k, v in new.items() if k != "seen"}, "thumb": thumb}
+
+    def cast_use_file(self, title, index, half=None):
+        """The user's own picture or video for one piece (the My file button): for a piece no source had a matching
+        picture for, or one they want to replace."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if self._busy:
+            return {"ok": False, "error": "Wait for the running task to finish."}
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+            "Pictures and videos (*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.mov;*.mkv;*.webm;*.m4v)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        return self._cast_use(title, index, picked[0], half)
+
+    def cast_use_path(self, title, index, path, half=None):
+        """A file dropped on a piece."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if self._busy:
+            return {"ok": False, "error": "Wait for the running task to finish."}
+        if os.path.splitext(path or "")[1].lower() not in (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".mkv",
+                                                            ".webm", ".m4v"):
+            return {"ok": False, "error": "Drop a picture or a video."}
+        return self._cast_use(title, index, path, half)
+
+    def cast_use_url(self, title, index, url, half=None):
+        """A picture dragged from the browser onto a piece: downloaded into the project's own/ folder."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if self._busy:
+            return {"ok": False, "error": "Wait for the running task to finish."}
+        try:
+            path = cast.download_own(url or "", os.path.join(self._cast_folder(title), "own"))
+        except (OSError, ValueError, cast.CastError) as ex:
+            return {"ok": False, "error": str(ex)}
+        return self._cast_use(title, index, path, half)
+
+    def _cast_use(self, title, index, path, half=None):
+        """`half` ("then" or "now"): one side of a then & now piece; else the whole piece."""
+        try:
+            proj = self._cast_project(title)
+            index = int(index)
+            folder = self._cast_folder(title)
+            new = (cast.own_half(proj["plan"][index], half, path, os.path.join(folder, "stills"), self._cast_eyes())
+                   if half else cast.own_file(proj["plan"][index], path))
+        except (OSError, ValueError, KeyError, IndexError, cast.CastError) as ex:
+            return {"ok": False, "error": str(ex)}
+        proj["plan"][index] = new
+        proj["thumbs"][index] = thumb = cast.thumb(new)
+        self._cast_write(self._cast_folder(title), proj)
+        return {"ok": True, "piece": {k: v for k, v in new.items() if k != "seen"}, "thumb": thumb}
+
+    def cast_render(self, title, opts):
+        """Step 3: render the checked plan."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.CAST_DEFAULTS, **(opts or {})}
+        self.cast_save(opts)
+        try:
+            plan = self._cast_project(title)["plan"]
+        except (OSError, ValueError, KeyError):
+            return {"ok": False, "error": "Find the clips and make the plan first."}
+        missing = [str(n + 1) for n, p in enumerate(plan) if p["kind"] == "missing"
+                   or (p["kind"] == "thenNow" and not (p.get("then") and p.get("now")))]
+        if missing:
+            return {"ok": False, "error": "No picture yet for piece " + ", ".join(missing) + ": use My file on each."}
+        if not self._run(self._cast_render_task, title, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _cast_render_task(self, title, opts):
+        self._edit_cancel.clear()
+        progress, _ = self._cast_logger()
+        ffmpeg, _ = self._tools()
+        folder = self._cast_folder(title)
+        proj = self._cast_project(title)
+        dst = editor.unique_output(folder, safe_name(title, fallback="Cast", limit=100))
+        duration = cast.render(ffmpeg, proj["plan"], proj["words"], os.path.join(folder, "voice.wav"), dst,
+                               os.path.join(folder, "_work"), opts["captions"],
+                               lambda v: progress("Putting the video together…", v), self._edit_cancel.is_set)
+        self._log("success", "cast", f"{title}: {duration / 60:.1f} min video made", dst)
+        self._notify("Cast video finished", f"{title} ({duration / 60:.1f} min)")
+        self._emit("caDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    def cast_thumbnail(self, title, opts):
+        """A YouTube thumbnail: Flow draws the actors then & now on the film's set (wings and a halo for those who
+        died), then the title goes on in the channel's font."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.CAST_DEFAULTS, **(opts or {})}
+        self.cast_save(opts)
+        try:
+            plan = self._cast_project(title)["plan"]
+        except (OSError, ValueError, KeyError):
+            return {"ok": False, "error": "Find the clips and make the plan first."}
+        if not any(p["kind"] == "thenNow" and p.get("then") and p.get("now") for p in plan):
+            return {"ok": False, "error": "No then & now ending is ready yet: fill them in the plan first."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._cast_thumbnail_task, title, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _cast_thumbnail_task(self, title, opts):
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._cast_logger()
+        ffmpeg, _ = self._tools()
+        folder = self._cast_folder(title)
+        proj = self._cast_project(title)
+        pkg = proj["package"]
+        work = os.path.join(folder, "_work", "thumbnail")
+        progress("Thumbnail: putting the references together…", None)
+        actors, set_pic, who = cast.thumbnail_refs(pkg, proj["plan"], work)
+        prompt = cast.thumbnail_prompt(pkg, who, bool(set_pic))
+        log(f"Thumbnail: {', '.join(c['name'] + (' (wings and halo)' if c.get('died') else '') for c in who)}"
+            + ("" if set_pic else " - no scene of the film itself in the plan, Flow imagines the set"))
+        raw = os.path.join(work, "drawn.jpg")
+        root, profile = self._story_profile(opts)
+        with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+            progress("Thumbnail: Flow draws it…", None)
+            _, failed = s.flow_pictures([(prompt, raw)], refs=actors + ([set_pic] if set_pic else []), ratio="16:9",
+                                          all_refs=True)
+        if failed or not os.path.isfile(raw):
+            raise RuntimeError("Flow could not draw the thumbnail")
+        clean = os.path.join(work, "clean.jpg")
+        story.clean_thumbnail(raw, clean)  # Flow's corner mark
+        dst = editor.unique_output(folder, f"{safe_name(title, fallback='Cast', limit=100)} thumbnail", ".jpg")
+        cast.thumbnail_title(ffmpeg, clean, dst, pkg["film"], pkg.get("year"), work)
+        log(f"Thumbnail saved: {os.path.basename(dst)}")
+        self._log("success", "cast", f"{title}: thumbnail made", dst)
+        progress("Thumbnail ready", 1)
+        self._emit("caThumb", path=dst, name=os.path.basename(dst))
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")

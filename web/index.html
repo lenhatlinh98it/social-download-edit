@@ -307,6 +307,16 @@
           <button class="btn primary sm" id="pxKeySave">Save key</button>
           <div class="tt-keys" id="pxKeyShow"></div>
         </div>
+        <div class="saved-head owner-only">
+          <h2>Actor photos</h2>
+          <span class="muted">The Cast tab adds actor photos from TMDB to the ones on Wikimedia Commons. The key is free:
+            <a href="#" id="tmKeyLink">TMDB → Settings → API</a> (the API key or the read access token).</span>
+        </div>
+        <div class="tt-bar glass tt-tags owner-only">
+          <input type="password" id="tmKey" placeholder="TMDB API key" spellcheck="false" autocomplete="off">
+          <button class="btn primary sm" id="tmKeySave">Save key</button>
+          <div class="tt-keys" id="tmKeyShow"></div>
+        </div>
         <div class="saved-head">
           <h2>Recent posts</h2>
           <span class="muted">Close every Chrome Portable window before the first post — Grabber reopens it with remote control on.</span>
@@ -317,7 +327,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="cast" class="owner-only">Cast</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -1061,6 +1071,55 @@
             </div>
           </aside>
         </div>
+
+        <div class="ed-body ca-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="caInfo"></span></div>
+              <div class="ed-actions st-plan-row">
+                <textarea id="caPkg" rows="2" spellcheck="false" placeholder="Paste a Cast script package from Claude (JSON: the film, its cast, what to search for and the narration)"></textarea>
+                <button class="btn ghost sm" id="caPkgUse">Use package</button>
+                <button class="btn ghost sm" id="caPkgOpen">Open file…</button>
+              </div>
+              <span class="muted st-hint">A long 16:9 video about a classic film's cast: photos from Wikimedia Commons, clips from YouTube, an AI Studio voice. Every actor's part starts with their full name.</span>
+              <div class="ca-cast" id="caCast"></div>
+            </div>
+            <div class="st-card st-grow" id="caPlanCard" hidden>
+              <div class="list-head"><b>Plan</b><div class="ed-spacer"></div><span class="muted" id="caPlanInfo"></span></div>
+              <span class="muted st-hint">Every picture shows what its words say (blue: what it must show). Change picks another that fits; red pieces had no matching picture — choose your own file with My file. Nothing is rendered until step 3.</span>
+              <div class="ca-grid" id="caGrid"></div>
+            </div>
+            <div class="sc-log mono" id="caLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice (AI Studio)</div>
+              <label class="ed-field">Chrome profile signed in to Google<select id="caProfile"></select></label>
+              <label class="ed-field">Voice<input id="caVoice" list="stVoices" spellcheck="false"></label>
+              <label class="ed-field">How it reads<textarea id="caVoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <label class="ed-check"><input type="checkbox" id="caCaptions" checked> Captions — a few words at a time, low in the frame</label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="caTrack"><div class="fill" id="caFill"></div></div>
+              <div class="ed-status" id="caStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="caPrepare">2 · Find clips &amp; plan</button>
+                <button class="btn primary" id="caStart">3 · Render video</button>
+                <button class="btn ghost" id="caThumb" title="Flow draws the actors then &amp; now on the film's set (wings and a halo for those who died), then the title goes on">Thumbnail</button>
+                <button class="btn danger hidden" id="caCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="caDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="caEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="caShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
       </section>
     </main>
 
@@ -1267,6 +1326,7 @@
   <script src="story.js"></script>
   <script src="stickman.js"></script>
   <script src="s3d.js"></script>
+  <script src="cast.js"></script>
   <script src="sync.js"></script>
 </body>
 </html>

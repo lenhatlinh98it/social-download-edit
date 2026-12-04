@@ -981,7 +981,24 @@ function showPixabay(s) {
 }
 async function loadPixabay() {
   if ($("#pxKey")) showPixabay(await api.pixabay_settings());
+  if ($("#tmKey")) showTmdb(await api.tmdb_settings());
 }
+function showTmdb(s) {
+  $("#tmKey").value = "";
+  $("#tmKey").placeholder = s.hasKey ? "Replace the TMDB API key" : "TMDB API key";
+  $("#tmKeyShow").innerHTML = s.hasKey
+    ? `<span class="tt-key mono">Key ${esc(s.key)}<button type="button" data-rm="1" title="Remove the key">✕</button></span>` : "";
+}
+$("#tmKeyLink")?.addEventListener("click", (e) => { e.preventDefault(); api.open_url("https://www.themoviedb.org/settings/api"); });
+$("#tmKeySave")?.addEventListener("click", async () => {
+  const key = $("#tmKey").value.trim();
+  if (!key) return;
+  showTmdb(await api.tmdb_settings(key));
+  toast("success", "TMDB key saved", "The Cast tab adds actor photos from TMDB");
+});
+$("#tmKeyShow")?.addEventListener("click", async (e) => {
+  if (e.target.closest("button[data-rm]")) showTmdb(await api.tmdb_settings(""));
+});
 $("#pxKeyLink")?.addEventListener("click", (e) => { e.preventDefault(); api.open_url("https://pixabay.com/api/docs/"); });
 $("#pxKeySave")?.addEventListener("click", async () => {
   const key = $("#pxKey").value.trim();
