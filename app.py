@@ -90,7 +90,8 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
                 "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d",
-                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast"}
+                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast",
+                "_cast_short_task": "cast"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
                 "_stick_character_task", "_s3d_render_task", "_cast_prepare_task", "_cast_thumbnail_task"}
@@ -3122,6 +3123,9 @@ class Api:
         duration = cast.render(ffmpeg, proj["plan"], proj["words"], os.path.join(folder, "voice.wav"), dst,
                                os.path.join(folder, "_work"), opts["captions"],
                                lambda v: progress("Putting the video together…", v), self._edit_cancel.is_set)
+        proj = self._cast_project(title)  # the Short is cut from this video
+        proj["video"] = dst
+        self._cast_write(folder, proj)
         self._log("success", "cast", f"{title}: {duration / 60:.1f} min video made", dst)
         self._notify("Cast video finished", f"{title} ({duration / 60:.1f} min)")
         self._emit("caDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
@@ -3134,11 +3138,11 @@ class Api:
         opts = {**self.CAST_DEFAULTS, **(opts or {})}
         self.cast_save(opts)
         try:
-            plan = self._cast_project(title)["plan"]
+            self._cast_thumbnail_kit(title)
         except (OSError, ValueError, KeyError):
             return {"ok": False, "error": "Find the clips and make the plan first."}
-        if not any(p["kind"] == "thenNow" and p.get("then") and p.get("now") for p in plan):
-            return {"ok": False, "error": "No then & now ending is ready yet: fill them in the plan first."}
+        except cast.CastError as ex:
+            return {"ok": False, "error": str(ex)}
         try:
             self._story_profile(opts)
         except RuntimeError as ex:
@@ -3147,36 +3151,158 @@ class Api:
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
+    def cast_short(self, title, short=None):
+        """A vertical Short of the best lines (the package's "short" list) cut from the rendered video. `short`: the
+        list of the package now in the tab, kept in the project (pasting it again would make the plan again)."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            proj = self._cast_project(title)
+        except (OSError, ValueError):
+            return {"ok": False, "error": "Find the clips and make the plan first."}
+        short = [str(q).strip() for q in short or [] if str(q).strip()] or proj["package"].get("short") or []
+        if not short:
+            return {"ok": False, "error": 'The package has no "short" list: add the best lines of the script '
+                                          '(40-50 s in all) as "short": ["…", "…"] and paste it again.'}
+        if not self._cast_video(title, proj):
+            return {"ok": False, "error": "Render the video first: the Short is cut from it."}
+        if proj["package"].get("short") != short:
+            proj["package"]["short"] = short
+            self._cast_write(self._cast_folder(title), proj)
+        if not self._run(self._cast_short_task, title):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _cast_video(self, title, proj):
+        """The rendered video of the project: the last render, else the newest video in its folder."""
+        folder = self._cast_folder(title)
+        if proj.get("video") and os.path.isfile(proj["video"]):
+            return proj["video"]
+        videos = [os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(".mp4")]
+        return max(videos, key=os.path.getmtime) if videos else ""
+
+    def _cast_short_task(self, title):
+        self._edit_cancel.clear()
+        progress, log = self._cast_logger()
+        ffmpeg, _ = self._tools()
+        folder = self._cast_folder(title)
+        proj = self._cast_project(title)
+        src = self._cast_video(title, proj)
+        log(f"Short: cut from {os.path.basename(src)}")
+        progress("Short: getting the face finder…", None)
+        yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
+        dst = editor.unique_output(os.path.join(folder, "Shorts"), f"{safe_name(title, fallback='Cast', limit=100)} Short")
+        length = cast.make_short(ffmpeg, proj["plan"], proj["words"], proj["package"]["short"], src, dst,
+                                 os.path.join(folder, "_work", "short"), yunet,
+                                 lambda v: progress("Short: cutting the best lines…", v), self._edit_cancel.is_set)
+        log(f"Short saved: {os.path.basename(dst)} ({length:.0f} s)")
+        self._log("success", "cast", f"{title}: {length:.0f} s Short made", dst)
+        progress(f"Short ready · {length:.0f} s", 1)
+        self._emit("caShort", path=dst, name=os.path.basename(dst), duration=length)
+
     def _cast_thumbnail_task(self, title, opts):
         self._edit_cancel.clear()
         cancel = self._edit_cancel.is_set
         progress, log = self._cast_logger()
         ffmpeg, _ = self._tools()
-        folder = self._cast_folder(title)
-        proj = self._cast_project(title)
-        pkg = proj["package"]
-        work = os.path.join(folder, "_work", "thumbnail")
         progress("Thumbnail: putting the references together…", None)
-        actors, set_pic, who = cast.thumbnail_refs(pkg, proj["plan"], work)
-        prompt = cast.thumbnail_prompt(pkg, who, bool(set_pic))
+        work, prompt, refs, who, set_pic = self._cast_thumbnail_kit(title)
         log(f"Thumbnail: {', '.join(c['name'] + (' (wings and halo)' if c.get('died') else '') for c in who)}"
-            + ("" if set_pic else " - no scene of the film itself in the plan, Flow imagines the set"))
+            + ("" if set_pic or len(who) == 1 else " - no scene of the film itself in the plan, Flow imagines the set"))
         raw = os.path.join(work, "drawn.jpg")
         root, profile = self._story_profile(opts)
-        with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
-            progress("Thumbnail: Flow draws it…", None)
-            _, failed = s.flow_pictures([(prompt, raw)], refs=actors + ([set_pic] if set_pic else []), ratio="16:9",
-                                          all_refs=True)
-        if failed or not os.path.isfile(raw):
-            raise RuntimeError("Flow could not draw the thumbnail")
+        try:
+            if os.path.isfile(raw):
+                os.remove(raw)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                progress("Thumbnail: Flow draws it…", None)
+                _, failed = s.flow_pictures([(prompt, raw)], refs=refs, ratio="16:9", all_refs=True)
+            if failed or not os.path.isfile(raw):
+                raise RuntimeError("Flow could not draw the thumbnail")
+        except (labs.LabsError, RuntimeError) as ex:
+            if cancel():
+                raise
+            # Flow changed its page (or would not draw): the user makes the picture in Flow by hand from the same
+            # prompt and references, then gives it back with "Use my picture"
+            why = str(ex).split(" | ")[0]
+            log(f"Thumbnail: {why} - make the picture in Flow yourself from the prompt and references shown")
+            self._log("error", "cast", f"{title}: thumbnail not drawn ({why}), shown to make by hand", str(ex))
+            progress("Thumbnail: make the picture in Flow yourself, then Use my picture", 0)
+            self._emit("caThumbManual", title=title, prompt=prompt, error=why,
+                       refs=[{"path": r, "url": self._media.url_for(r), "name": os.path.basename(r)} for r in refs])
+            return
+        self._cast_thumbnail_finish(title, raw, log)
+        progress("Thumbnail ready", 1)
+
+    def _cast_thumbnail_kit(self, title):
+        """What Flow draws the thumbnail from: (work folder, prompt, reference pictures, the people, set picture).
+        The prompt is also saved as prompt.txt."""
+        proj = self._cast_project(title)
+        pkg = proj["package"]
+        work = os.path.join(self._cast_folder(title), "_work", "thumbnail")
+        actors, set_pic, who = cast.thumbnail_refs(pkg, proj["plan"], work, proj.get("words"))
+        prompt = cast.thumbnail_prompt(pkg, who, bool(set_pic))
+        with open(os.path.join(work, "prompt.txt"), "w", encoding="utf-8") as f:
+            f.write(prompt)
+        return work, prompt, actors + ([set_pic] if set_pic else []), who, set_pic
+
+    def cast_thumbnail_kit(self, title):
+        """The "By hand" button: the prompt and references to make the thumbnail in Flow yourself, without waiting
+        for the automatic thumbnail to fail."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            _, prompt, refs, _, _ = self._cast_thumbnail_kit(title)
+        except (OSError, ValueError, KeyError):
+            return {"ok": False, "error": "Find the clips and make the plan first."}
+        except cast.CastError as ex:
+            return {"ok": False, "error": str(ex)}
+        return {"ok": True, "title": title, "prompt": prompt,
+                "refs": [{"path": r, "url": self._media.url_for(r), "name": os.path.basename(r)} for r in refs]}
+
+    def _cast_thumbnail_finish(self, title, picture, log=lambda _m: None):
+        """The drawn picture (by Flow or by the user) cleaned of Flow's corner mark, with the title on it."""
+        ffmpeg, _ = self._tools()
+        folder = self._cast_folder(title)
+        pkg = self._cast_project(title)["package"]
+        work = os.path.join(folder, "_work", "thumbnail")
+        os.makedirs(work, exist_ok=True)
         clean = os.path.join(work, "clean.jpg")
-        story.clean_thumbnail(raw, clean)  # Flow's corner mark
+        story.clean_thumbnail(picture, clean)  # Flow's corner mark
         dst = editor.unique_output(folder, f"{safe_name(title, fallback='Cast', limit=100)} thumbnail", ".jpg")
-        cast.thumbnail_title(ffmpeg, clean, dst, pkg["film"], pkg.get("year"), work)
+        cast.thumbnail_title(ffmpeg, clean, dst, pkg, work)
         log(f"Thumbnail saved: {os.path.basename(dst)}")
         self._log("success", "cast", f"{title}: thumbnail made", dst)
-        progress("Thumbnail ready", 1)
         self._emit("caThumb", path=dst, name=os.path.basename(dst))
+        return dst
+
+    def cast_open_flow(self):
+        """The thumbnail popup's "Open Flow": Google Flow in the default browser."""
+        webbrowser.open("https://labs.google/fx/tools/flow")
+        return {"ok": True}
+
+    def cast_thumbnail_use(self, title, path=None, url=None):
+        """The thumbnail popup's "Use my picture": the picture the user made in Flow - a file (dropped, or picked in
+        a dialog when no path) or a picture dragged straight from Flow's page (`url`). Flow's watermark is removed
+        and the title goes on."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if url:
+            try:
+                path = cast.download_own(url, os.path.join(self._cast_folder(title), "_work", "thumbnail"))
+            except (OSError, ValueError, cast.CastError) as ex:
+                return {"ok": False, "error": str(ex)}
+        if not path:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+                "Pictures (*.jpg;*.jpeg;*.png;*.webp)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            path = picked[0]
+        try:
+            dst = self._cast_thumbnail_finish(title, path)
+        except (OSError, ValueError, KeyError, cast.CastError, RuntimeError) as ex:
+            return {"ok": False, "error": str(ex)}
+        return {"ok": True, "path": dst, "name": os.path.basename(dst), "url": self._media.url_for(dst)}
 
     def _stick_root(self):
         return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Stickman video")

@@ -1109,12 +1109,17 @@
                 <button class="btn primary" id="caPrepare">2 · Find clips &amp; plan</button>
                 <button class="btn primary" id="caStart">3 · Render video</button>
                 <button class="btn ghost" id="caThumb" title="Flow draws the actors then &amp; now on the film's set (wings and a halo for those who died), then the title goes on">Thumbnail</button>
+                <button class="btn ghost" id="caThumbHand" title="Make the thumbnail in Flow yourself: the prompt and reference pictures, and a box to drop your picture in (its watermark is removed and the title goes on)">By hand</button>
+                <button class="btn ghost" id="caShort" title="A vertical Short of the package's best lines (its &quot;short&quot; list), cut from the rendered video, with captions">Short</button>
                 <button class="btn danger hidden" id="caCancel">Cancel</button>
               </div>
               <div class="ed-done" id="caDone" hidden>
                 <div class="ed-actions">
-                  <button class="btn primary sm" id="caEdit">Open in Editor</button>
-                  <button class="btn ghost sm" id="caShow">Show file</button>
+                  <span id="caDoneVideo" class="ed-actions">
+                    <button class="btn primary sm" id="caEdit">Open in Editor</button>
+                    <button class="btn ghost sm" id="caShow">Show file</button>
+                  </span>
+                  <button class="btn ghost sm" id="caOutShow" hidden>Show thumbnail</button>
                 </div>
               </div>
             </div>
@@ -1251,6 +1256,33 @@
         <button type="button" class="btn primary" id="syncFetch">Fetch</button>
       </div>
     </form>
+  </div>
+
+  <div class="modal" id="caTm" hidden>
+    <div class="modal-card glass ca-tm-card">
+      <h3>Make the thumbnail in Flow yourself</h3>
+      <p class="muted" id="caTmWhy"></p>
+      <ol class="muted ca-tm-steps">
+        <li>Open Flow, make a new project, choose <b>Image · 16:9 · x1</b>.</li>
+        <li>Add every reference picture below (drag them onto Flow's prompt bar, or use Show files).</li>
+        <li>Paste the prompt, draw, then download the picture you like.</li>
+        <li>Drop that picture in the box below (or click <b>Use my picture</b>): Flow's watermark is removed, the title goes on and the thumbnail is saved.</li>
+      </ol>
+      <div class="ca-tm-refs" id="caTmRefs"></div>
+      <textarea id="caTmPrompt" class="ca-tm-prompt" readonly rows="7"></textarea>
+      <div class="ca-tm-drop" id="caTmDrop">
+        <div id="caTmDropText">Drop the picture you made in Flow here (the file, or the picture straight from Flow's
+          page): its watermark is removed and the title goes on.</div>
+        <img id="caTmResult" alt="" hidden>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="caTmCopy">Copy prompt</button>
+        <button type="button" class="btn ghost" id="caTmFiles">Show files</button>
+        <button type="button" class="btn ghost" id="caTmFlow">Open Flow</button>
+        <button type="button" class="btn primary" id="caTmUse">Use my picture…</button>
+        <button type="button" class="btn ghost" id="caTmClose">Close</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal" id="caPrev" hidden>
