@@ -25,7 +25,7 @@ import editor
 import smartcut
 import whatif
 
-W, H, FPS = 1920, 1080, 30
+W, H, FPS = 1920, 1080, 60
 UA = {"User-Agent": "ReelThenNow/1.0 (personal video tool)"}  # Wikimedia asks every client to name itself
 ZOO = "https://github.com/opencv/opencv_zoo/raw/main/models"
 SFACE_FILE = "face_recognition_sface_2021dec.onnx"
@@ -131,7 +131,10 @@ def load_package(text):
            "filmClips": [str(q).strip() for q in p.get("filmClips") or [] if str(q).strip()],
            "commons": [str(q).strip() for q in p.get("commons") or [] if str(q).strip()],
            "voice": str(p.get("voice") or "").strip(), "voiceStyle": str(p.get("voiceStyle") or "").strip(),
-           "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {}}
+           "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {},
+           "short": [str(q).strip() for q in p.get("short") or [] if str(q).strip()],
+           "thumbnail": {k: str(v).strip() for k, v in (p.get("thumbnail") or {}).items()
+                         if k in ("then", "now") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
     pkg["visuals"] = _visuals(p.get("visuals"), pkg)
     return pkg
 
@@ -1203,16 +1206,52 @@ def download_own(url, folder):
 THUMB_CAST = 4  # actors on the thumbnail: more would be too small to tell apart
 
 
-def thumbnail_refs(pkg, plan, work):
+def _line_picture(plan, words, line, half):
+    """The picture on screen when the narration says `line` (a sentence of the script, word for word): a photo or
+    film still, a frame of a clip, or one half (`then` / `now`) of a then & now pair."""
+    a, b = short_parts(words, [line])[0]
+    t = (a + b) / 2 if b - a < 1 else a + 0.5
+    p = next((p for p in plan if p["t0"] <= t < p["t1"] and p.get("file") and p["kind"] != "missing"), None)
+    if not p:
+        raise CastError(f'No picture is on screen at the "{half}" line of the thumbnail: "{line}"')
+    if p["kind"] == "thenNow":
+        return imread(p.get(half) or p["file"])
+    if p["kind"] == "clip":
+        return _trim_black(frame_at(p["file"], p.get("ss", 0) + t - p["t0"]))
+    return imread(p["file"])
+
+
+def _side_by_side(left, right, h=720):
+    import cv2
+    import numpy as np
+    fit = lambda img: cv2.resize(img, (round(img.shape[1] * h / img.shape[0]), h), interpolation=cv2.INTER_AREA)  # noqa: E731
+    return np.hstack([fit(left), np.full((h, 16, 3), 255, np.uint8), fit(right)])
+
+
+def thumbnail_refs(pkg, plan, work, words=None):
     """The references Flow draws the thumbnail from: every actor's THEN | NOW picture of the video's ending, one
     reference each (a shared sheet mixed the faces up), and a wide frame of the film for the set. Returns (the actors'
-    pictures, set, the actors as cast entries); the set is "" when the plan has no picture of the film itself."""
+    pictures, set, the actors as cast entries); the set is "" when the plan has no picture of the film itself.
+    A video about one person has only that person's THEN | NOW (the package's `thumbnail` lines pick the two
+    pictures, else the ending's pair) and no set: a frame of the film would bring its other actors in."""
     import cv2
+    os.makedirs(work, exist_ok=True)
     pairs = [p for p in plan if p["kind"] == "thenNow" and p.get("then") and p.get("now") and os.path.isfile(p["file"])]
+    if len(pkg["cast"]) == 1:
+        pick = pkg.get("thumbnail") or {}
+        pair = pairs[0] if pairs else {}
+        half = lambda k: (_line_picture(plan, words or [], pick[k], k) if pick.get(k)  # noqa: E731
+                          else imread(pair[k]) if pair.get(k) else None)
+        then, now = half("then"), half("now")
+        if then is None or now is None:
+            raise CastError('No then & now pictures yet: fill the ending in the plan, or name the two lines in the '
+                            'package as "thumbnail": {"then": "…", "now": "…"}')
+        actors = [os.path.join(work, "actor1.jpg")]
+        cv2.imencode(".jpg", _side_by_side(then, now), [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(actors[0])
+        return actors, "", [dict(pkg["cast"][0], nowYear=None if pick.get("now") else pair.get("year"))]
     if not pairs:
         raise CastError("No then & now ending is ready yet: fill them in the plan first")
     pairs = pairs[:THUMB_CAST]
-    os.makedirs(work, exist_ok=True)
     actors = []
     for k, p in enumerate(pairs):
         actors.append(os.path.join(work, f"actor{k + 1}.jpg"))
@@ -1244,6 +1283,22 @@ def thumbnail_prompt(pkg, who, has_set):
     refs = "; ".join(f"ref {k + 1}: {c['name']}, about {then_age(c)} then and {now_age(c)} later"
                      for k, c in enumerate(who))
     dead = [c["name"] for c in who if c.get("died")]
+    if len(pkg["cast"]) == 1:
+        c = who[0]
+        lines = [
+            f"Photorealistic 16:9 YouTube thumbnail about {c['name']}, then and now.",
+            f"The reference shows {c['name']} twice: the earlier photo left, the later photo right"
+            + (f" (about {now_age(c)} years old)" if c.get("born") else "") + ".",
+            f"Show only {c['name']}, twice, as two large waist-up figures side by side filling the frame from edge to "
+            "edge: the earlier look on the left, the later look on the right, each with the clothes of its photo, heads "
+            "in the upper half, bodies cut by the bottom edge. Faces exactly as in the reference. No other people.",
+            "Background: each side keeps the mood and colours of its own photo, softly blurred, blending in the middle. "
+            "One real photo with the same light on both, not a collage.",
+        ]
+        if dead:
+            lines.append("The later figure has big white angel wings and a thin golden halo; the earlier one has none.")
+        lines.append("No text, letters or logos.")
+        return " ".join(lines)
     lines = [
         f"Photorealistic 16:9 YouTube thumbnail: the cast of {pkg['film']}{f' ({year})' if year else ''}, then and now.",
         f"Each reference shows one actor: film still left, later photo right ({refs}).",
@@ -1262,19 +1317,26 @@ def thumbnail_prompt(pkg, who, has_set):
     return " ".join(lines)
 
 
-def thumbnail_title(ff, src, dst, film, year, work):
+def thumbnail_title(ff, src, dst, pkg, work):
     """The title over the drawn picture in the channel's font, as on the channel's thumbnails: the film and its year
-    in white, "CAST - THEN AND NOW" in yellow under it, both outlined in black. A 1280 x 720 JPEG."""
+    in white, "CAST - THEN AND NOW" in yellow under it, both outlined in black. A video about one person has its own
+    title instead: the part before ":" in white (else the person), the part after it in yellow. A 1280 x 720 JPEG."""
     os.makedirs(work, exist_ok=True)
-    top = f"{film} ({year})".upper() if year else film.upper()
-    low = "CAST - THEN AND NOW"
+    film, year = pkg["film"], pkg.get("year")
+    if len(pkg["cast"]) == 1:
+        head, _, tail = (pkg.get("title") or "").partition(":")
+        top = (head.strip() if tail.strip() else pkg["cast"][0]["name"]).upper()
+        low = (tail.strip() or "THEN AND NOW").upper()
+    else:
+        top = f"{film} ({year})".upper() if year else film.upper()
+        low = "CAST - THEN AND NOW"
     with open(os.path.join(work, "thumb_top.txt"), "w", encoding="utf-8") as f:
         f.write(top)
     with open(os.path.join(work, "thumb_low.txt"), "w", encoding="utf-8") as f:
         f.write(low)
     fit = lambda text, most: min(most, int(1180 / (len(text) * 0.66)))  # noqa: E731 - about the font's letter width
     f2 = fit(low, 96)
-    f1 = min(fit(top, 104), round(f2 * 1.1))
+    f1 = min(fit(top, 104), round(f2 * 1.1)) if len(pkg["cast"]) != 1 else fit(top, 110)
     y2 = 720 - 34 - f2
     y1 = y2 - f1 - 14
     text = lambda fn, size, y, col: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
@@ -1299,7 +1361,7 @@ def _end_card(ff, plan, work, enc, pix):
     if not src:
         return ""
     t = src.get("ss", 0) + (src["t1"] - src["t0"]) / 2 if src["kind"] == "clip" else 0
-    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, "end1"]).encode()).hexdigest()[:16]
+    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, FPS, "end1"]).encode()).hexdigest()[:16]
     out = os.path.join(work, f"endcard_{key}.mp4")
     if os.path.isfile(out) and os.path.getsize(out) > 1000:
         return out
@@ -1325,6 +1387,43 @@ def _end_card(ff, plan, work, enc, pix):
     _run([ff, "-v", "error", "-y", "-loop", "1", "-i", bg, "-vf", vf, "-frames:v", str(frames),
           "-t", f"{END_CARD:.3f}"] + enc + [tmp], cwd=work)
     os.replace(tmp, out)
+    return out
+
+
+def _end_music(work):
+    """A soft, slow pad for the end card (made here, so it has no rights holder): four warm chords, each fading into
+    the next, with a quiet bell note on top; stereo, faded in and out. Kept in `work`."""
+    import wave
+    import numpy as np
+    out = os.path.join(work, "endmusic_v1.wav")
+    if os.path.isfile(out):
+        return out
+    sr, n = 48000, int(END_CARD * 48000)
+    t = np.arange(n) / sr
+    chords = [(174.61, 220.00, 261.63, 329.63), (220.00, 261.63, 329.63, 392.00),   # Fmaj7, Am7
+              (196.00, 246.94, 293.66, 392.00), (130.81, 196.00, 261.63, 329.63)]   # G, C
+    seg = END_CARD / len(chords)
+    left, right = np.zeros(n), np.zeros(n)
+    for k, chord in enumerate(chords):
+        # each chord swells in and out, overlapping its neighbours by a second
+        env = np.clip(np.minimum((t - k * seg + 1) / 1.5, (k * seg + seg + 1 - t) / 1.5), 0, 1) ** 2
+        for f in chord:
+            for side, detune in ((left, 0.998), (right, 1.002)):
+                side += env * (np.sin(2 * np.pi * f * detune * t) + 0.25 * np.sin(4 * np.pi * f * detune * t))
+        bell_at = k * seg + 0.6  # one soft high note per chord, ringing out
+        bt = np.clip(t - bell_at, 0, None)
+        bell = (t >= bell_at) * np.exp(-bt * 1.6) * np.sin(2 * np.pi * chord[-1] * 2 * t)
+        left += 0.8 * bell
+        right += 0.6 * bell
+    fade = np.clip(np.minimum(t / 2.0, (END_CARD - t) / 3.0), 0, 1)
+    peak = max(np.abs(left).max(), np.abs(right).max())
+    pcm = (np.stack([left, right], 1) * (fade / peak * 0.18)[:, None] * 32767).astype(np.int16)
+    with wave.open(out + ".tmp", "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm.tobytes())
+    os.replace(out + ".tmp", out)
     return out
 
 
@@ -1381,7 +1480,7 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             prev = MOVES[(n - 1) % len(MOVES)] if n and plan[n - 1]["kind"] not in ("clip", "thenNow") else None
             move = MOVES[(n + 1) % len(MOVES)] if move == prev else move
         key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"), p.get("label")]
-                                      + ([move, "sharp2"] if photo else [])).encode()).hexdigest()[:16]
+                                      + ([move, "sharp2"] if photo else []) + [FPS]).encode()).hexdigest()[:16]
         out = os.path.join(work, f"piece_{key}.mp4")
         parts.append(out)
         progress(n / len(plan))
@@ -1455,13 +1554,108 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             f.write("\n".join(ass))
         vf = "subtitles=caps.ass" + (f":fontsdir='{_ff_path(os.path.dirname(_CHANNEL))}'" if _CHANNEL else "") + "," + vf
     progress(0.97)
-    _run([ff, "-v", "error", "-y", "-i", "silent.mp4", "-i", voice, "-vf", vf, "-map", "0:v", "-map", "1:a"] + enc
-         + ["-af", "loudnorm=I=-14:TP=-1.5,apad", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-shortest", dst],
-         cwd=work)  # loudnorm works at 192 kHz: back to the usual 48 kHz; apad: silence under the end card
+    # loudnorm works at 192 kHz: back to the usual 48 kHz, in stereo; apad: the voice track runs on under the end card
+    voice_af = "[1:a]loudnorm=I=-14:TP=-1.5,aresample=48000,aformat=channel_layouts=stereo,apad"
+    if end:  # soft music under the end card, from the moment the narration stops
+        at = int(round(plan[-1]["t1"] * 1000))
+        audio = ["-i", _end_music(work), "-filter_complex",
+                 f"{voice_af}[v];[2:a]aresample=48000,aformat=channel_layouts=stereo,adelay={at}:all=1[m];"
+                 "[v][m]amix=inputs=2:duration=first:normalize=0[a]", "-map", "0:v", "-map", "[a]"]
+    else:
+        audio = ["-filter_complex", f"{voice_af}[a]", "-map", "0:v", "-map", "[a]"]
+    _run([ff, "-v", "error", "-y", "-i", "silent.mp4", "-i", voice] + audio + ["-vf", vf] + enc
+         + ["-c:a", "aac", "-b:a", "192k", "-shortest", dst], cwd=work)
     for f in glob.glob(os.path.join(work, "piece_*.mp4")) + glob.glob(os.path.join(work, "endcard_*.mp4")):
         if f not in parts:  # pieces no longer in the plan
             os.remove(f)
     return (plan[-1]["t1"] + (END_CARD if end else 0)) if plan else 0
+
+
+# ---------- 5. the Short ----------
+def _token(w):
+    return re.sub(r"[^0-9a-z]", "", w.lower())
+
+
+def short_parts(words, short):
+    """[(start, end)] of the voice for each sentence of the package's `short` list (the best lines, in the order
+    given), cut in the quiet between words so no word before or after is heard."""
+    toks = [_token(w[2]) for w in words]
+    parts = []
+    for line in short:
+        want = [t for t in (_token(x) for x in line.split()) if t]
+        hit = next((i for i in range(len(toks) - len(want) + 1) if want and toks[i:i + len(want)] == want), None)
+        if hit is None:
+            raise CastError(f'This "short" line is not in the narration: "{line}". Copy it from the script word for word.')
+        i, j = hit, hit + len(want) - 1
+        a = max(words[i][0] - 0.10, (words[i - 1][1] + words[i][0]) / 2 if i else 0.0)
+        b = min(words[j][1] + 0.30, words[j + 1][0] - 0.02) if j + 1 < len(words) else words[j][1] + 0.30
+        parts.append((a, b))
+    return parts
+
+
+def _bars(src, t):
+    """Height of the black bars above and below the picture at `t` s (a wide film shown in the 16:9 video)."""
+    import cv2
+    c = cv2.VideoCapture(src)
+    c.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+    ok, img = c.read()
+    c.release()
+    if not ok:
+        return 0
+    rows, n = img.mean(axis=(1, 2)), 0
+    while n < H // 3 and rows[n] < 12 and rows[-1 - n] < 12:
+        n += 1
+    return n
+
+
+def make_short(ff, plan, words, short, src, dst, work, yunet, progress=lambda _v: None, cancel=lambda: False):
+    """A vertical Short from the rendered video `src`: the package's best lines joined in order, every shot filling
+    the frame (black bars cut away), the crop following faces as Smart cut does, with captions. Returns its length."""
+    if not short:
+        raise CastError('The package has no "short" list: add the best lines of the script (40-50 s in all) as '
+                        '"short": ["…", "…"], then paste it again.')
+    parts = short_parts(words, short)
+    os.makedirs(work, exist_ok=True)
+    for f in glob.glob(os.path.join(work, "*")):
+        os.remove(f)
+    files, cuts, length = [], [], 0.0
+    shots = [(max(p["t0"], a), min(p["t1"], b), a, b) for a, b in parts for p in plan
+             if p["t1"] > a + 0.01 and p["t0"] < b - 0.01]
+    for k, (s0, s1, a, b) in enumerate(shots):  # one file per shot, so each gets its own bars cut away
+        if cancel():
+            raise CastError("Cancelled")
+        progress(0.6 * k / len(shots))
+        bar = min(_bars(src, s0 + (s1 - s0) * f) for f in (0.25, 0.5, 0.75))
+        vf = (f"crop={W}:{H - 2 * bar}:0:{bar},scale=-2:{H},crop={W}:{H}," if bar > 16 else "") + f"fps={FPS}"
+        fades = ([f"afade=t=in:d=0.04"] if s0 == a else []) + ([f"afade=t=out:st={s1 - s0 - 0.06:.3f}:d=0.06"] if s1 == b else [])
+        out = os.path.join(work, f"shot{k:03d}.mkv")
+        _run([ff, "-v", "error", "-y", "-ss", f"{s0:.3f}", "-i", src, "-t", f"{s1 - s0:.3f}", "-vf", vf,
+              "-af", ",".join(fades) or "anull", "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-c:a", "pcm_s16le",
+              out], cwd=work)
+        files.append(out)
+        if length:
+            cuts.append(length)
+        length += s1 - s0
+    with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
+        f.writelines(f"file '{os.path.basename(x)}'\n" for x in files)
+    joined = os.path.join(work, "joined.mkv")
+    _run([ff, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", joined], cwd=work)
+    progress(0.65)
+    samples = smartcut.track_faces(joined, 0, length, yunet, cancel)
+    keys = smartcut.camera_path(samples, cuts, (H * smartcut.OUT_W / smartcut.OUT_H) / W)
+    sentences, cur = [], []   # the words in sentences, so captions show a few words at a time
+    for w in words:
+        cur.append({"start": w[0], "end": w[1], "word": " " + w[2]})
+        if w[2].rstrip()[-1:] in ".!?" or w is words[-1]:
+            sentences.append({"start": cur[0]["start"], "end": cur[-1]["end"], "text": "", "words": cur})
+            cur = []
+    subs = os.path.join(work, "subs.ass")
+    smartcut.write_ass(subs, sentences, parts, "en", "bottom")
+    progress(0.75)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    smartcut.render(ff, joined, dst, {"width": W, "height": H, "fps": FPS, "hasAudio": True}, [(0, length)], [keys],
+                    subs, lambda *_a: progress(0.9), cancel)
+    return length
 
 
 def credits(src):

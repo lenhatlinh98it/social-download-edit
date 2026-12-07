@@ -60,6 +60,15 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    show or a film with no trailer online, search a scene with the actor ("Honey West 1965 Anne Francis episode
    scene"). Never "opening" or "theme": title sequences are fast cuts under credits, and nothing in them is usable. Give `commons`: the film's trailer on Commons, if
    there is one ("File:… trailer.webm").
+   **Short.** Give `short`: 9–12 of the script's strongest lines, copied word for word (whole sentences, or a
+   clause that stands alone), in story order: the hook first, the turning points, the payoff last. Together they
+   must read as one tiny story and last 40–50 s (≈ 2.9 words a second, so 120–145 words). The Short button in the
+   tab cuts them out of the rendered video into one vertical Short with captions.
+   **Thumbnail (one person).** When the video is about one person (the cast list has one name), give
+   `thumbnail`: `{"then": "<line>", "now": "<line>"}`, two narration lines copied word for word, whose pictures are
+   the THEN and NOW of the thumbnail (e.g. the mugshot and the newest role). The thumbnail shows only that person, and
+   its text is the title split at ":" (e.g. "ROBERT DOWNEY JR." / "FROM IRON MAN TO DOCTOR DOOM"). With several
+   actors, leave it out: the thumbnail uses the then & now ending and "FILM (YEAR) / CAST - THEN AND NOW".
 5. **Check.** Load the package before sending it:
    `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
    Fix every error it reports.
@@ -80,6 +89,8 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
              {"from": "Number one is Leslie Nielsen", "show": "film", "who": "Leslie Nielsen", "card": true},
              {"from": "Leslie Nielsen died in his", "show": "photo", "who": "Leslie Nielsen", "age": [74, 84],
               "note": "Leslie Nielsen in his last years"}],
+ "short": ["He went from a prison cell to the biggest movie franchise on Earth.", "…"],
+ "thumbnail": {"then": "In 1999, out of money and having lost his house in Malibu", "now": "And then, on July 27, 2024, in Hall H"},
  "script": "…"}
 ```
 

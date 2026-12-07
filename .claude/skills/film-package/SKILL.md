@@ -49,6 +49,10 @@ picks a picture for every sentence and shows the plan for review. It shares the 
 4. **Sources.** `filmClips`: 4–6 general searches ("<Film> <year> clip 4K"). `cast`: optional, only people who are
    in a `who` (actors to recognise in scenes, the author or director for photos), each with `clips` for their
    scenes. Never "opening" or "theme" searches.
+   **Short.** Give `short`: 9–12 of the script's strongest lines, copied word for word (whole sentences, or a
+   clause that stands alone), in story order: the hook first, the turning points, the payoff last. Together they
+   must read as one tiny story and last 40–50 s (≈ 2.9 words a second, so 120–145 words). The Short button in the
+   tab cuts them out of the rendered video into one vertical Short with captions.
 5. **Check.** `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
 6. **Deliver.** Save as `Downloads\shorts\Film Analysis\packages\<Film>.json`. Give the user a YouTube title, an SEO
    description and a facts timeline to review. Tell them to open it in the Film tab, click "2 · Find clips & plan",
@@ -65,5 +69,6 @@ picks a picture for every sentence and shows the plan for review. It shares the 
  "filmClips": ["The Green Mile 1999 clip 4K"],
  "visuals": [{"from": "A man who could heal", "show": "film", "scene": "The Green Mile 1999 John Coffey execution scene",
               "note": "John Coffey walked to the electric chair"}],
+ "short": ["A man who could heal was sent to the electric chair.", "…"],
  "script": "…"}
 ```

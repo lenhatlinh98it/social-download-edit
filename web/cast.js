@@ -102,6 +102,10 @@ function caRender() {
   $("#caStart").classList.toggle("hidden", ca.running);
   $("#caThumb").classList.toggle("hidden", ca.running || ca.mode === "film");
   $("#caThumb").disabled = busy || !ca.plan.some((p) => p.kind === "thenNow" && p.then && p.now);
+  $("#caThumbHand").classList.toggle("hidden", ca.running || ca.mode === "film");
+  $("#caThumbHand").disabled = busy || !ca.plan.length;
+  $("#caShort").classList.toggle("hidden", ca.running);
+  $("#caShort").disabled = busy || !ca.plan.length;
   $("#caCancel").classList.toggle("hidden", !ca.running);
   $("#caPrepare").disabled = busy || !ca.pkg;
   $("#caStart").disabled = busy || !ca.plan.length;
@@ -109,7 +113,10 @@ function caRender() {
   $("#caPkgOpen").disabled = busy;
   $$("#caGrid .ca-change").forEach((b) => { b.disabled = busy || b.closest(".ca-missing") !== null; });
   $$("#caGrid .ca-file").forEach((b) => { b.disabled = busy; });
-  $("#caDone").hidden = !ca.result || ca.running;
+  $("#caDone").hidden = !(ca.result || ca.out) || ca.running;
+  $("#caDoneVideo").hidden = !ca.result;
+  $("#caOutShow").hidden = !ca.out;
+  if (ca.out) $("#caOutShow").textContent = `Show ${ca.out.what}`;
 }
 
 async function caLoad() {
@@ -135,9 +142,9 @@ async function caLoad() {
 
 const caSave = () => api.cast_save(caOpts());
 
-function caStart(text) {
+function caStart(text, keepResult) {
   ca.runMode = ca.mode;
-  ca.result = null;
+  if (!keepResult) ca.result = null;   // a thumbnail or a Short keeps the rendered video's buttons
   $("#caLog").textContent = "";
   $("#caStatus").textContent = text;
   $("#caFill").style.width = "0%";
@@ -161,6 +168,7 @@ function caUsePackage(res) {
       : "This is a Cast package: use it in the Cast tab.");
   }
   ca.pkg = p;
+  ca.out = null;
   ca.plan = res.plan || [];
   ca.thumbs = res.thumbs || [];
   if (p.voice) $("#caVoice").value = p.voice;
@@ -194,9 +202,69 @@ $("#caThumb").addEventListener("click", async () => {
   const res = await api.cast_thumbnail(ca.pkg.title, caOpts());
   if (!res.ok) return toast("error", "Can't make the thumbnail", res.error);
   ca.running = true;
-  caStart("Starting the thumbnail…");
+  caStart("Starting the thumbnail…", true);
+});
+$("#caThumbHand").addEventListener("click", async () => {
+  const res = await api.cast_thumbnail_kit(ca.pkg.title);
+  if (!res.ok) return toast("error", "Can't make the thumbnail", res.error);
+  caTmShow(res, "Make the picture in Flow from this prompt and these references, or edit one yourself.");
+});
+$("#caShort").addEventListener("click", async () => {
+  const res = await api.cast_short(ca.pkg.title, ca.pkg.short || []);
+  if (!res.ok) return toast("error", "Can't make the Short", res.error);
+  ca.running = true;
+  caStart("Starting the Short…", true);
 });
 $("#caCancel").addEventListener("click", () => api.editor_cancel());
+$("#caTmCopy").addEventListener("click", async () => {
+  const box = $("#caTmPrompt");
+  try {
+    await navigator.clipboard.writeText(box.value);
+  } catch {
+    box.select();
+    document.execCommand("copy");
+  }
+  toast("success", "Prompt copied", "Paste it in Flow's prompt bar");
+});
+$("#caTmFiles").addEventListener("click", () => ca.tm && ca.tm.refs.length && api.reveal_file(ca.tm.refs[0].path));
+$("#caTmFlow").addEventListener("click", () => api.cast_open_flow());
+/* The picture made in Flow: picked, dropped as a file, or dragged straight from Flow's page. The finished thumbnail
+   (watermark removed, title on) shows in the popup. */
+async function caTmUse(path, url) {
+  $("#caTmDropText").textContent = "Removing the watermark and putting the title on…";
+  const res = await api.cast_thumbnail_use(ca.tm.title, path || null, url || null);
+  $("#caTmDropText").textContent = res.ok ? `Saved: ${res.name}. Drop another picture to make it again.`
+    : "Drop the picture you made in Flow here: its watermark is removed and the title goes on.";
+  if (!res.ok) return res.cancelled || toast("error", "Can't use this picture", res.error);
+  ca.tmPath = res.path;
+  $("#caTmResult").src = res.url;
+  $("#caTmResult").hidden = false;
+}
+$("#caTmUse").addEventListener("click", () => caTmUse());
+function caTmShow(e, why) {
+  ca.tm = e;
+  $("#caTmWhy").textContent = why;
+  $("#caTmRefs").innerHTML = e.refs.map((r) => `<img src="${esc(r.url)}" alt="${esc(r.name)}" title="${esc(r.name)}" draggable="true">`).join("");
+  $("#caTmPrompt").value = e.prompt;
+  $("#caTmDropText").textContent = "Drop the picture you made in Flow here: its watermark is removed and the title goes on.";
+  $("#caTmResult").hidden = true;
+  $("#caTm").hidden = false;
+}
+$("#caTmDrop").addEventListener("dragover", () => $("#caTmDrop").classList.add("ca-drop"));
+$("#caTmDrop").addEventListener("dragleave", () => $("#caTmDrop").classList.remove("ca-drop"));
+$("#caTmDrop").addEventListener("drop", (e) => {
+  $("#caTmDrop").classList.remove("ca-drop");
+  if (!ca.tm) return;
+  e.preventDefault();
+  const dt = e.dataTransfer;
+  const src = (dt.getData("text/html").match(/<img[^>]+src="([^"]+)"/i) || [])[1];
+  const url = (src || dt.getData("text/uri-list").split(String.fromCharCode(10)).map((l) => l.trim()).find((l) => l && !l.startsWith("#"))
+    || dt.getData("text/plain") || "").replace(/&amp;/g, "&").trim();
+  if (/^(https?:|data:image\/)/i.test(url)) caTmUse(null, url);
+  else if (dt.files.length) ca.tmDrop = true;   // the path arrives as filesDropped
+});
+$("#caTmResult").addEventListener("click", () => ca.tmPath && api.reveal_file(ca.tmPath));
+$("#caTmClose").addEventListener("click", () => { $("#caTm").hidden = true; });
 function caSearchWords(p, half) {
   const who = p.who && ca.pkg ? (ca.pkg.cast.find((c) => c.id === p.who) || {}).name || "" : "";
   if (half === "then") return `${who} ${ca.pkg.film} ${ca.pkg.year || ""}`.trim();
@@ -330,6 +398,7 @@ $("#caGrid").addEventListener("drop", (e) => {
 });
 $("#caEdit").addEventListener("click", () => ca.result && window.openQueue([{ file: ca.result.path, title: ca.result.title }]));
 $("#caShow").addEventListener("click", () => ca.result && api.reveal_file(ca.result.path));
+$("#caOutShow").addEventListener("click", () => ca.out && api.reveal_file(ca.out.path));
 
 Object.assign(handlers, {
   caProgress: (e) => {
@@ -354,8 +423,18 @@ Object.assign(handlers, {
     caFinish("Plan ready — check the pictures, change any you don't like, then render", true);
   },
   caThumb: (e) => {
+    ca.out = { what: "thumbnail", path: e.path };
     caFinish("Thumbnail ready", true);
     toast("success", "Thumbnail ready", e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
+  },
+  caThumbManual: (e) => {
+    caFinish("Thumbnail: make it in Flow yourself, then Use my picture", false);
+    caTmShow(e, `Flow could not be driven this time (${e.error}). Everything it needs is here.`);
+  },
+  caShort: (e) => {
+    ca.out = { what: "Short", path: e.path };
+    caFinish(`Short ready · ${fmtDur(e.duration)}`, true);
+    toast("success", "Short ready", e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
   },
   caDone: (e) => {
     const mode = ca.runMode || ca.mode;
@@ -368,6 +447,11 @@ Object.assign(handlers, {
 
 const filesDroppedBeforeCa = handlers.filesDropped;
 handlers.filesDropped = (e) => {
+  if (ca.tmDrop) {
+    ca.tmDrop = false;
+    const pic = e.files.find((f) => f.kind === "image");
+    return pic ? caTmUse(pic.path) : toast("error", "Not a picture", "Drop the JPG or PNG you downloaded from Flow");
+  }
   const i = ca.dropIndex;
   ca.dropIndex = null;
   if (i === null || !ca.pkg) return filesDroppedBeforeCa(e);

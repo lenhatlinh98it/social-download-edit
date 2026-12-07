@@ -269,12 +269,42 @@ class Session:
             self._settings_button().click()
             pane = self.page.locator(".cdk-overlay-pane:visible").last
             pane.locator("button[role=radio]").filter(has_text=re.compile(r"^(image\s*)?(Hình ảnh|Image)", re.I)).first.click()
-            pane.locator("button[role=radio]").filter(has_text=re.compile(rf"{re.escape(ratio)}$")).first.click()
-            pane.locator("button[role=radio]").filter(has_text=re.compile(r"^x1$")).first.click()
+            self._flow_ratio(pane, ratio)
+            one = self.page.locator("button[role=radio]:visible").filter(has_text=re.compile(r"^x1$"))
+            if not one.count():  # the ratio dropdown closed the settings with it
+                self._settings_button().click()
+                self.wait(400)
+            one.first.click(timeout=10000)
             self.page.keyboard.press("Escape")
             self.wait(400)
         except (PlaywrightError, PlaywrightTimeout) as ex:
-            raise self.fail("Choosing the picture settings in Flow", ex) from None
+            err = self.fail("Choosing the picture settings in Flow", ex)
+            try:  # the settings' HTML next to the screenshot: Flow changes this panel now and then
+                html = self.page.locator(".cdk-overlay-container").inner_html(timeout=3000)
+                if "Screenshot: " in str(err):
+                    with open(os.path.splitext(str(err).rsplit("Screenshot: ", 1)[1])[0] + ".html", "w",
+                              encoding="utf-8") as f:
+                        f.write(html)
+            except (PlaywrightError, PlaywrightTimeout, OSError):
+                pass
+            raise err from None
+
+    def _flow_ratio(self, pane, ratio):
+        """Pick `ratio` in the settings: a row of radio buttons in the older Flow, a dropdown (showing the ratio
+        chosen now) since December 2026."""
+        radio = pane.locator("button[role=radio]").filter(has_text=re.compile(rf"{re.escape(ratio)}$"))
+        if radio.count():
+            radio.first.click()
+            return
+        # the dropdown is no <button>: find it by the ratio it shows ("16:9"); the click reaches the dropdown
+        current = pane.get_by_text(re.compile(r"^\s*\d{1,2}:\d{1,2}\s*$")).first
+        if current.inner_text(timeout=10000).strip() == ratio:
+            return  # already chosen
+        current.click()
+        self.wait(500)
+        option = self.page.get_by_text(re.compile(rf"^\s*{re.escape(ratio)}\s*$")).filter(visible=True).last
+        option.click(timeout=10000)
+        self.wait(300)
 
     @staticmethod
     def _ref_name(path):
