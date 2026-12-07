@@ -27,6 +27,8 @@ picks a picture for every sentence and shows the plan for review. It shares the 
    - Context: the time the film is set in, what each character stands for, and the criticism it got.
    - Behind the scenes: casting, how it was made, what it earned (checked facts only).
    - End on the film's last image and one line that turns the theme to the viewer.
+   - Voice: `"voice": "Knox"` (warm and low, so the Film channel sounds unlike the Cast videos, which use Riko;
+     user's choice 2026-12-07). `voiceStyle` stays brisk with short pauses, warm and intimate in tone.
 3. **Visuals.** The user's rule: the picture matches the words. One visual per sentence or per group of sentences
    about the same moment. `from` is the first words of the part, copied exactly and in order.
    - `{"show": "film", "scene": "<Film> <year> <moment> scene", "note": "…"}`: the scene the words talk about. The
@@ -62,7 +64,7 @@ picks a picture for every sentence and shows the plan for review. It shares the 
 
 ```json
 {"kind": "film", "title": "The Green Mile (1999): The Miracle They Executed", "film": "The Green Mile", "year": 1999,
- "voice": "Riko", "voiceStyle": "…",
+ "voice": "Knox", "voiceStyle": "…",
  "cast": [{"name": "Michael Clarke Duncan", "role": "John Coffey", "born": 1957, "died": 2012,
            "clips": ["The Green Mile 1999 John Coffey scene"],
            "films": [{"name": "Armageddon", "query": "Armageddon 1998 trailer"}]}],
