@@ -327,7 +327,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="cast" class="owner-only">Cast</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="cast" class="owner-only">Cast</button><button data-m="film" class="owner-only">Film</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -1081,7 +1081,7 @@
                 <button class="btn ghost sm" id="caPkgUse">Use package</button>
                 <button class="btn ghost sm" id="caPkgOpen">Open file…</button>
               </div>
-              <span class="muted st-hint">A long 16:9 video about a classic film's cast: photos from Wikimedia Commons, clips from YouTube, an AI Studio voice. Every actor's part starts with their full name.</span>
+              <span class="muted st-hint" id="caHint">A long 16:9 video about a classic film's cast: photos from Wikimedia Commons, clips from YouTube, an AI Studio voice. Every actor's part starts with their full name.</span>
               <div class="ca-cast" id="caCast"></div>
             </div>
             <div class="st-card st-grow" id="caPlanCard" hidden>
@@ -1257,6 +1257,14 @@
     <div class="modal-card glass ca-prev-card">
       <div id="caPrevBody" class="ca-prev-body"></div>
       <p class="muted ca-prev-text" id="caPrevText"></p>
+      <div class="ca-prev-edit" id="caPrevEdit" hidden title="Find the right moment in the video, then use that part for this piece">
+        <label>Start (s)<input type="number" id="caPrevStart" min="0" step="0.1"></label>
+        <label>End (s)<input type="number" id="caPrevEnd" min="0" step="0.1"></label>
+        <span class="muted" id="caPrevLen"></span>
+        <button type="button" class="btn ghost sm" id="caPrevHere" title="Start the part where the video is now">Start here</button>
+        <button type="button" class="btn ghost sm" id="caPrevPlay">Play part</button>
+        <button type="button" class="btn primary sm" id="caPrevUse">Use this part</button>
+      </div>
       <div class="modal-actions"><button type="button" class="btn ghost" id="caPrevClose">Close</button></div>
     </div>
   </div>

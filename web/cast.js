@@ -2,9 +2,33 @@
 /* Editor mode: Cast (owner edition) - classic film cast "then and now" videos, 16:9.
    1. paste or open a Cast script package (Claude writes it in chat: the film, the cast, the searches, the narration),
    2. find the photos and clips, narrate and plan a picture for every sentence - then check the plan, change any piece,
-   3. render. */
+   3. render.
+   Film (owner edition) uses the same panel for a film analysis video: a Film package ("kind": "film") whose pictures
+   are mostly the scenes the words talk about. Each tab keeps its own package and plan. */
 
-const ca = { ready: false, pkg: null, plan: [], thumbs: [], running: false, result: null };
+const ca = { ready: false, pkg: null, plan: [], thumbs: [], running: false, result: null, mode: "cast", saved: {} };
+
+const CA_TEXT = {
+  cast: { pkg: "Paste a Cast script package from Claude (JSON: the film, its cast, what to search for and the narration)",
+    hint: "A long 16:9 video about a classic film's cast: photos from Wikimedia Commons, clips from YouTube, an AI Studio voice. Every actor's part starts with their full name.",
+    empty: ["No script package yet", "Ask Claude for a Cast script package, then paste it above or open its .json file."],
+    done: "Cast video ready" },
+  film: { pkg: "Paste a Film package from Claude (JSON: the film, the scenes to search for and the narration)",
+    hint: "A 16:9 film analysis video: the scenes the words talk about (YouTube), about two thirds of the time playing, the rest stills, and an AI Studio voice.",
+    empty: ["No film package yet", "Ask Claude for a Film package (film analysis), then paste it above or open its .json file."],
+    done: "Film video ready" },
+};
+
+function caSetMode(mode) {
+  if (mode === ca.mode) return;
+  ca.saved[ca.mode] = { pkg: ca.pkg, plan: ca.plan, thumbs: ca.thumbs, result: ca.result };
+  Object.assign(ca, { pkg: null, plan: [], thumbs: [], result: null }, ca.saved[mode] || {}, { mode });
+  $("#caPkg").placeholder = CA_TEXT[mode].pkg;
+  $("#caHint").textContent = CA_TEXT[mode].hint;
+  if (!ca.running) $("#caStatus").textContent = "Ready";
+  caRenderCast();
+  caRenderPlan();
+}
 
 function caOpts() {
   return { profile: $("#caProfile").value, voice: $("#caVoice").value.trim() || "Riko",
@@ -14,8 +38,10 @@ function caOpts() {
 function caRenderCast() {
   const p = ca.pkg;
   $("#caInfo").textContent = p ? `${p.film}${p.year ? ` (${p.year})` : ""} · ${p.script.split(/\s+/).length} words` : "";
-  $("#caCast").innerHTML = p ? p.cast.map((c) => `<span><b>${esc(c.name)}</b>${c.role ? ` · ${esc(c.role)}` : ""}</span>`).join("")
-    : emptyHtml("No script package yet", "Ask Claude for a Cast script package, then paste it above or open its .json file.");
+  const scenes = p && p.kind === "film" ? new Set(p.visuals.map((v) => v.scene).filter(Boolean)).size : 0;
+  $("#caCast").innerHTML = p ? (p.kind === "film" ? `<span><b>${scenes} scenes</b> to search for</span>` : "")
+    + p.cast.map((c) => `<span><b>${esc(c.name)}</b>${c.role ? ` · ${esc(c.role)}` : ""}</span>`).join("")
+    : emptyHtml(...CA_TEXT[ca.mode].empty);
 }
 
 const caHalfMissing = (p) => p.kind === "thenNow" ? ["then", "now"].filter((h) => !p[h]) : [];
@@ -74,7 +100,7 @@ function caRender() {
   const busy = ca.running || state.busy;
   $("#caPrepare").classList.toggle("hidden", ca.running);
   $("#caStart").classList.toggle("hidden", ca.running);
-  $("#caThumb").classList.toggle("hidden", ca.running);
+  $("#caThumb").classList.toggle("hidden", ca.running || ca.mode === "film");
   $("#caThumb").disabled = busy || !ca.plan.some((p) => p.kind === "thenNow" && p.then && p.now);
   $("#caCancel").classList.toggle("hidden", !ca.running);
   $("#caPrepare").disabled = busy || !ca.pkg;
@@ -110,6 +136,7 @@ async function caLoad() {
 const caSave = () => api.cast_save(caOpts());
 
 function caStart(text) {
+  ca.runMode = ca.mode;
   ca.result = null;
   $("#caLog").textContent = "";
   $("#caStatus").textContent = text;
@@ -129,6 +156,10 @@ function caFinish(text, full) {
 function caUsePackage(res) {
   if (!res.ok) return res.cancelled || toast("error", "Can't read the script package", res.error);
   const p = res.package;
+  if (p.kind !== ca.mode) {
+    return toast("error", "Wrong tab for this package", p.kind === "film" ? "This is a Film package: use it in the Film tab."
+      : "This is a Cast package: use it in the Cast tab.");
+  }
   ca.pkg = p;
   ca.plan = res.plan || [];
   ca.thumbs = res.thumbs || [];
@@ -140,6 +171,7 @@ function caUsePackage(res) {
   caRender();
   caSave();
   $("#caStatus").textContent = ca.plan.length ? "The plan made before is back — check it, or render"
+    : p.kind === "film" ? "Find the scenes and make the plan when ready"
     : `${p.cast.length} actors — find the clips and make the plan when ready`;
 }
 $("#caPkgUse").addEventListener("click", async () => caUsePackage(await api.cast_package($("#caPkg").value)));
@@ -169,6 +201,7 @@ function caSearchWords(p, half) {
   const who = p.who && ca.pkg ? (ca.pkg.cast.find((c) => c.id === p.who) || {}).name || "" : "";
   if (half === "then") return `${who} ${ca.pkg.film} ${ca.pkg.year || ""}`.trim();
   if (half === "now") return `${who} ${/^DIED/.test(p.label || "") ? "last photo" : "recent photo"}`;
+  if (!who) return `${ca.pkg.film} ${ca.pkg.year || ""} ${p.note || ""}`.trim();
   const words = p.note || `${who} ${p.search || ""}`;
   return words.toLowerCase().includes(who.toLowerCase()) ? words : `${who} ${words}`;
 }
@@ -201,13 +234,50 @@ async function caPreview(i) {
   $("#caPrevBody").innerHTML = res.kind === "pair" ? img(res.then, "THEN") + img(res.now, "NOW")
     : res.kind === "image" ? img(res.url) : `<div><video src="${esc(res.url)}" controls autoplay muted playsinline></video></div>`;
   $("#caPrevText").textContent = res.text || "";
+  $("#caPrevEdit").hidden = !res.editable;
   const v = $("#caPrevBody video");
   if (v) {
-    v.addEventListener("loadedmetadata", () => { v.currentTime = res.start; }, { once: true });
-    v.addEventListener("timeupdate", () => { if (res.end > res.start && v.currentTime >= res.end) v.currentTime = res.start; });
+    const part = { start: res.start, len: res.length || res.end - res.start, loop: true };
+    ca.prev = { i, v, part };
+    v.addEventListener("loadedmetadata", () => { v.currentTime = part.start; caPrevShow(); }, { once: true });
+    v.addEventListener("timeupdate", () => {
+      if (part.loop && part.len > 0 && v.currentTime >= part.start + part.len) v.currentTime = part.start;
+    });
+    // looking elsewhere in the video stops the loop, so the user can find the right part
+    v.addEventListener("seeking", () => { if (v.currentTime < part.start - 0.2 || v.currentTime > part.start + part.len + 0.2) part.loop = false; });
+    caPrevShow();
   }
   $("#caPrev").hidden = false;
 }
+
+/* The part of the video a clip uses: it starts where the user says and lasts as long as its words (the voice). */
+function caPrevShow() {
+  const { v, part } = ca.prev || {};
+  if (!part) return;
+  const max = v && v.duration ? Math.max(0, v.duration - part.len) : Infinity;
+  part.start = Math.max(0, Math.min(part.start, max));
+  $("#caPrevStart").value = part.start.toFixed(1);
+  $("#caPrevEnd").value = (part.start + part.len).toFixed(1);
+  $("#caPrevLen").textContent = `${part.len.toFixed(1)} s, as long as its words`;
+}
+
+function caPrevPlay() {
+  const { v, part } = ca.prev;
+  part.loop = true;
+  v.currentTime = part.start;
+  v.play();
+}
+
+$("#caPrevHere").addEventListener("click", () => { ca.prev.part.start = ca.prev.v.currentTime; caPrevShow(); caPrevPlay(); });
+$("#caPrevStart").addEventListener("change", (e) => { ca.prev.part.start = +e.target.value || 0; caPrevShow(); caPrevPlay(); });
+$("#caPrevEnd").addEventListener("change", (e) => { ca.prev.part.start = (+e.target.value || 0) - ca.prev.part.len; caPrevShow(); caPrevPlay(); });
+$("#caPrevPlay").addEventListener("click", caPrevPlay);
+$("#caPrevUse").addEventListener("click", async () => {
+  const { i, part } = ca.prev;
+  await caReplace(i, () => api.cast_set_start(ca.pkg.title, i, part.start));
+  toast("success", "Clip changed", `Piece ${i + 1} now starts at ${fmtDur(part.start)} (${part.start.toFixed(1)} s)`);
+  caPrevClose();
+});
 
 $("#caPrevClose").addEventListener("click", caPrevClose);
 $("#caPrev").addEventListener("click", (e) => { if (e.target.id === "caPrev") caPrevClose(); });
@@ -274,6 +344,10 @@ Object.assign(handlers, {
     log.scrollTop = log.scrollHeight;
   },
   caPlan: (e) => {
+    if (ca.runMode && ca.runMode !== ca.mode) {   // made for the other tab (Cast / Film): kept there
+      Object.assign(ca.saved[ca.runMode] || {}, { plan: e.plan, thumbs: e.thumbs });
+      return caFinish("Plan ready in the other tab", true);
+    }
     ca.plan = e.plan;
     ca.thumbs = e.thumbs;
     caRenderPlan();
@@ -284,9 +358,11 @@ Object.assign(handlers, {
     toast("success", "Thumbnail ready", e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
   },
   caDone: (e) => {
-    ca.result = e;
+    const mode = ca.runMode || ca.mode;
+    if (mode === ca.mode) ca.result = e;
+    else Object.assign(ca.saved[mode] || {}, { result: e });
     caFinish(`Done · ${fmtDur(e.duration)}`, true);
-    toast("success", "Cast video ready", e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
+    toast("success", CA_TEXT[mode].done, e.name, { label: "Show file", run: () => api.reveal_file(e.path) });
   },
 });
 
@@ -308,6 +384,9 @@ handlers.busy = (e) => {
 const caModeBefore = window.setEditorMode;
 window.setEditorMode = (mode) => {
   caModeBefore(mode);
-  if (mode === "cast") caLoad();
+  if (mode === "cast" || mode === "film") {
+    caSetMode(mode);
+    caLoad();
+  }
 };
 caRenderCast();

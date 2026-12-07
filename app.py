@@ -2869,8 +2869,8 @@ class Api:
             return {"ok": False, "error": "Not available in this edition."}
         opts = {**self.CAST_DEFAULTS, **(opts or {})}
         self.cast_save(opts)
-        if not pkg or pkg.get("kind") != "cast":
-            return {"ok": False, "error": "Paste or open a Cast script package first."}
+        if not pkg or pkg.get("kind") not in ("cast", "film"):
+            return {"ok": False, "error": "Paste or open a script package first."}
         try:
             self._story_profile(opts)
         except RuntimeError as ex:
@@ -3018,10 +3018,30 @@ class Api:
             return {"ok": True, "kind": "pair", "then": url(p.get("then")), "now": url(p.get("now")), "text": p.get("text", "")}
         if not url(p.get("file")):
             return {"ok": False, "error": "This piece has no picture yet."}
-        video = p["kind"] == "clip" or os.path.splitext(p["file"])[1].lower() in (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+        src = p.get("clip") if p["kind"] == "still" else p["file"]   # a film still: the clip it was taken from
+        video = p["kind"] in ("clip", "still") and src and os.path.isfile(src)
         start = float(p.get("ss") or 0)
-        return {"ok": True, "kind": "video" if video else "image", "url": url(p["file"]), "start": start,
-                "end": start + p["t1"] - p["t0"], "text": p.get("text", "")}
+        return {"ok": True, "kind": "video" if video else "image", "url": url(src if video else p["file"]), "start": start,
+                "end": start + p["t1"] - p["t0"], "length": p["t1"] - p["t0"], "editable": bool(video),
+                "still": p["kind"] == "still", "text": p.get("text", "")}
+
+    def cast_set_start(self, title, index, start):
+        """The preview popup's Use this part: the clip (or the film still) now starts at `start` s of its video. The
+        piece keeps its length, which is the time its words take."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        if self._busy:
+            return {"ok": False, "error": "Wait for the running task to finish."}
+        try:
+            proj = self._cast_project(title)
+            index = int(index)
+            new = cast.set_start(proj["plan"][index], float(start), os.path.join(self._cast_folder(title), "stills"))
+        except (OSError, ValueError, KeyError, IndexError, cast.CastError) as ex:
+            return {"ok": False, "error": str(ex)}
+        proj["plan"][index] = new
+        proj["thumbs"][index] = thumb = cast.thumb(new)
+        self._cast_write(self._cast_folder(title), proj)
+        return {"ok": True, "piece": {k: v for k, v in new.items() if k != "seen"}, "thumb": thumb}
 
     def cast_use_file(self, title, index, half=None):
         """The user's own picture or video for one piece (the My file button): for a piece no source had a matching

@@ -61,7 +61,9 @@ PHOTOS = 16         # photos per actor, spread over the years of their life
 CLIP_MAX = 420      # seconds: longer uploads are whole films or compilations
 CLIP_SHARE = 0.30   # after the hook, film footage plays for about this share of the time (more risks copyright claims)
 CLIP_SHARE_MAX = 0.40  # ...and never more than this, even to break a long run of pictures
-CLIP_LONGEST = 5.0  # after the hook a clip is 3-5 s; the hook's clips can be any length
+FILM_SHARE = (0.65, 0.70)  # the same two for a film analysis video (kind "film"): mostly the film, still capped
+CLIP_LONGEST = 8.0  # after the hook a clip follows the voice: a sentence (or a few short ones) up to this long, cut
+CLIP_SHORTEST = 2.5  # at sentence ends, never shorter than this; the hook's clips can be any length
 NEAR_YEARS = 3      # no photo of the exact moment: one of the actor this many years either side, marked for checking
 MAX_RUN = 3         # at most this many clips, or pictures, in a row (a picture of the film's scene breaks it up)
 HOOK_MAX = 30.0     # seconds: the hook ends at the first name card or the first visual starting after this
@@ -92,11 +94,16 @@ def _key(text):
 
 # ---------- the package ----------
 def load_package(text):
-    """A Cast script package (JSON, written by Claude): the film, its cast, what to search for, and the narration."""
+    """A Cast script package (JSON, written by Claude): the film, its cast, what to search for, and the narration.
+    A Film package (`"kind": "film"`, the Film tab) is an analysis of one film: mostly its scenes, each visual naming
+    the `scene` to search for; its cast list is optional (only for photos of the actors)."""
     try:
         p = json.loads(text)
     except ValueError as ex:
         raise ValueError(f"Not valid JSON: {ex}") from ex
+    kind = "film" if isinstance(p, dict) and p.get("kind") == "film" else "cast"
+    if kind == "film":
+        p.setdefault("cast", [])
     if not isinstance(p, dict) or not isinstance(p.get("cast"), list):
         raise ValueError("This is not a Cast package (it has no \"cast\" list).")
     film = str(p.get("film") or "").strip()
@@ -116,9 +123,10 @@ def load_package(text):
                      "died": int(died) if str(died or "").isdigit() else None,
                      "films": [f for f in films if f["name"] and f["query"]],
                      "clips": [str(q).strip() for q in c.get("clips") or [] if str(q).strip()]})
-    if not cast:
+    if not cast and kind == "cast":
         raise ValueError("The cast list is empty.")
-    pkg = {"kind": "cast", "title": str(p.get("title") or f"{film} Cast: Then and Now").strip(), "film": film,
+    default = f"{film}: Film Analysis" if kind == "film" else f"{film} Cast: Then and Now"
+    pkg = {"kind": kind, "title": str(p.get("title") or default).strip(), "film": film,
            "year": str(p.get("year") or "").strip(), "script": script, "cast": cast,
            "filmClips": [str(q).strip() for q in p.get("filmClips") or [] if str(q).strip()],
            "commons": [str(q).strip() for q in p.get("commons") or [] if str(q).strip()],
@@ -138,7 +146,10 @@ def _visuals(items, pkg):
                      number of faces in it (2 for "with his wife")
       show "thenNow" - the end of an actor's part: a still of `who` in this film beside their latest photo (or one from
                      their last years, when the cast list gives the year they `died`), with THEN and NOW / DIED (year)
-      `card`: the actor's name card on its first picture; `note`: what the picture must show, in words, for checking."""
+      `card`: the actor's name card on its first picture; `note`: what the picture must show, in words, for checking;
+      `scene` (film): a YouTube search for the very scene the words talk about ("The Green Mile 1999 Mr Jingles scene");
+      `video` + `at` (film): a YouTube video given by its address (another channel's analysis of the film, any length)
+                     and the [from, to] seconds in it whose scenes match these words."""
     if not isinstance(items, list) or not items:
         raise ValueError("The package needs \"visuals\": what every part of the narration shows.")
     by_name = {c["name"].lower(): c for c in pkg["cast"]}
@@ -161,6 +172,8 @@ def _visuals(items, pkg):
         who = by_name.get(str(v.get("who") or "").strip().lower())
         if v.get("who") and not who:
             raise ValueError(f"Visual {n}: {v['who']} is not in the cast list.")
+        if show == "thenNow" and pkg["kind"] == "film":
+            raise ValueError(f"Visual {n}: a Film package has no thenNow.")
         if show in ("photo", "thenNow") and not who:
             raise ValueError(f"Visual {n}: a {show} needs \"who\".")
         tag = _key(pkg["film"])
@@ -178,7 +191,10 @@ def _visuals(items, pkg):
         out.append({"from": frm, "show": show, "who": who["id"] if who else None, "tag": tag,
                     "years": [int(y) for y in years] if years else None, "search": str(v.get("search") or "").strip(),
                     "people": int(v.get("people") or 1), "card": bool(v.get("card")),
-                    "note": str(v.get("note") or "").strip()})
+                    "note": str(v.get("note") or "").strip(),
+                    "scene": str(v.get("scene") or "").strip() if show == "film" else "",
+                    "video": str(v.get("video") or "").strip() if show == "film" else "",
+                    "at": [float(x) for x in v["at"]] if show == "film" and v.get("video") and v.get("at") else None})
     return out
 
 
@@ -273,6 +289,23 @@ def commons_videos(film, folder, cancel, titles=()):
                         "license": ii.get("extmetadata", {}).get("LicenseShortName", {}).get("value", ""),
                         "page": ii.get("descriptionurl", "")})
     return got
+
+
+def youtube_url(url, folder, film, cancel):
+    """One YouTube video by its address, whatever its length (a film analysis the package cuts scenes from)."""
+    import yt_dlp
+    if cancel():
+        raise CastError("Cancelled")
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
+        e = ydl.extract_info(url, download=False)
+    dst = os.path.join(folder, f"{e['id']}.mp4")
+    if not os.path.isfile(dst):
+        fmt = "bv*[vcodec^=avc1][height<=720]+ba[ext=m4a]/b[vcodec^=avc1][height<=720]/bv*[height<=720]+ba/b[height<=720]/b"
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "format": fmt, "merge_output_format": "mp4",
+                               "outtmpl": dst, "noplaylist": True, "noprogress": True}) as ydl:
+            ydl.download([url])
+    return {"file": dst, "id": e["id"], "title": e.get("title") or "", "channel": e.get("channel") or "", "tag": film,
+            "url": url}
 
 
 def youtube(query, folder, must, cancel, log, n=1):
@@ -458,8 +491,21 @@ def gather(pkg, folder, ff, fp, log, progress, cancel, tmdb_key=""):
             item["photos"] += found
             item["searches"].append(v["search"])
             log(f"Commons “{v['search']}”: {len(found)} photo(s)")
-        queries = ([(q, pkg["film"], 3) for q in pkg["filmClips"]] if not c else
+        scenes = list(dict.fromkeys(v.get("scene") for v in pkg["visuals"] if v.get("scene")))
+        queries = ([(q, pkg["film"], 3) for q in pkg["filmClips"]] + [(q, pkg["film"], 1) for q in scenes] if not c else
                    [(q, pkg["film"], 2) for q in c["clips"]] + [(f["query"], f["name"], 1) for f in c["films"]])
+        for url in dict.fromkeys(v.get("video") for v in pkg["visuals"] if v.get("video")) if not c else ():
+            if url in item["queries"]:
+                continue
+            try:
+                got = youtube_url(url, sub, pkg["film"], cancel)
+                item["clips"].append(got)
+                item["queries"].append(url)
+                log(f"{url}: {got['title'][:60]}")
+            except CastError:
+                raise
+            except Exception as ex:  # noqa: BLE001 - a video that will not download must not stop the rest
+                log(f"  Video {url}: {str(ex).splitlines()[0][:120]}")
         if not c and "commons" not in item["queries"]:
             try:
                 item["clips"] += commons_videos(pkg["film"], sub, cancel, pkg["commons"])
@@ -471,7 +517,14 @@ def gather(pkg, folder, ff, fp, log, progress, cancel, tmdb_key=""):
             if q in item["queries"]:
                 continue
             try:
-                new = [x for x in youtube(q, sub, must, cancel, log, n) if x["id"] not in have]
+                found = youtube(q, sub, must, cancel, log, n)
+                if not c and q in scenes:  # these clips show that scene, also one an earlier search found
+                    by_id = {x["id"]: x for v in src.values() for x in v["clips"]}
+                    for x in found:
+                        for y in (x, by_id.get(x["id"])):
+                            if y is not None and q not in y.setdefault("scenes", []):
+                                y["scenes"].append(q)
+                new = [x for x in found if x["id"] not in have]
             except CastError:
                 raise
             except Exception as ex:  # noqa: BLE001 - one failed search must not stop the others
@@ -652,7 +705,8 @@ def scan(pkg, folder, src, eyes, log, progress, cancel):
             with open(cache, "w", encoding="utf-8") as f:
                 json.dump({"refs": refs_key, "shots": ss}, f)
         for s in ss:
-            s.update(file=x["file"], tag=x.get("tag") or "", owner=who, trailer="trailer" in x.get("title", "").lower())
+            s.update(file=x["file"], tag=x.get("tag") or "", owner=who, trailer="trailer" in x.get("title", "").lower(),
+                     scenes=x.get("scenes") or [], url=x.get("url") or "")
         out += ss
         log(f"{x.get('title', x['id'])[:60]}: {len(ss)} shots, "
             + ", ".join(f"{c['name'].split()[-1]} {sum(1 for s in ss if s['who'].get(c['id'], 0) >= SURE)}" for c in pkg["cast"]))
@@ -660,7 +714,8 @@ def scan(pkg, folder, src, eyes, log, progress, cancel):
 
 
 # ---------- 3. plan ----------
-REQ = ("t0", "t1", "show", "who", "tag", "years", "search", "people", "card", "note", "v", "text", "hook")
+REQ = ("t0", "t1", "show", "who", "tag", "years", "search", "people", "card", "note", "v", "text", "hook", "scene",
+       "video", "at")
 
 
 def frame_at(path, t):
@@ -698,6 +753,14 @@ class Planner:
         import numpy as np
         self.np, self.pkg, self.eyes, self.stills_dir = np, pkg, eyes, stills_dir
         self.shots = [dict(s, who={k: v for k, v in s["who"].items() if v >= SURE}) for s in shots]
+        # a clip may play on across cuts in the same upload (as the film itself does): where each shot's run ends
+        self.run_end = {}
+        for f in {x["file"] for x in self.shots}:
+            run = sorted((x for x in self.shots if x["file"] == f), key=lambda x: x["start"])
+            end = None
+            for a, b in zip(reversed(run), [None] + list(reversed(run))[:-1]):
+                end = a["end"] if b is None or b["start"] - a["end"] > 0.3 else end
+                self.run_end[(f, a["start"])] = end
         self.names = {c["id"]: (c["name"].upper(), c["role"]) for c in pkg["cast"]}
         self._bad, self._looks, self._corner = {}, {}, False
         self.photos = {c["id"]: self._distinct(self._of_actor(
@@ -768,7 +831,8 @@ class Planner:
         """(usable, what the user should check in it): no card or credits, and no more text than allowed. Words on
         the picture (allowed for another film's trailer) or a logo in a corner are fine but asked to be checked."""
         why = ""
-        for t in (ss + 0.1, ss + d / 2, ss + d - 0.1):
+        n = max(3, int(d / 1.5) + 1)   # a long clip can run into a card: look at it every ~1.5 s
+        for t in [ss + 0.1 + (d - 0.2) * k / (n - 1) for k in range(n)]:
             img = self.frame(s["file"], t)
             if img is not None:
                 is_card, share = self.card(img)
@@ -814,7 +878,8 @@ class Planner:
                  if p and p["kind"] in ("clip", "still") and not p.get("custom")]
         used = {(p["file"], p["src"]) for p in clips}
         looks = [self.look({"file": p["file"], "start": p["src"], "end": p["srcend"]}) for p in clips]
-        pool = sorted((s for s in self.shots if pred(s) and s["end"] - s["start"] >= d - 0.1
+        long = lambda s: dict(s, end=self.run_end.get((s["file"], s["start"]), s["end"]))  # noqa: E731
+        pool = sorted((long(s) for s in self.shots if pred(s) and self.run_end.get((s["file"], s["start"]), s["end"]) - s["start"] >= d - 0.1
                        and (s["file"], s["start"]) not in used and (s["file"], s["start"]) not in skip
                        and all(not (s["file"] == p["file"] and abs(s["start"] - p["src"]) < 8) for p in clips)), key=key)
         backup = None   # a usable shot with something to check: taken only when no clean one is found
@@ -914,6 +979,21 @@ class Planner:
         who, tag = piece["who"], piece["tag"]
         same = lambda s: _key(s["tag"]) == tag  # noqa: E731
         T = lambda pred, key=lambda s: -s["face"], face=True: self.clip(pred, piece, plan, skip, key, face)  # noqa: E731
+        if piece["show"] == "film" and piece.get("video") and piece.get("at"):  # that stretch of the given video
+            a, b = piece["at"]
+            got = T(lambda s: s.get("url") == piece["video"] and s["start"] < b and s["end"] > a, face=False)
+            if got:
+                return got
+            if not piece.get("scene"):
+                got = T(same, face=False)
+                return dict(got, near=True, why="not from the given part of the video") if got else None
+        if piece["show"] == "film" and piece.get("scene"):  # the scene the words talk about; else another, to check
+            scene = lambda s: same(s) and piece["scene"] in s.get("scenes", [])  # noqa: E731
+            got = (T(lambda s: scene(s) and who in s["who"]) if who else None) or T(scene, face=False)
+            if got:
+                return got
+            got = (T(lambda s: same(s) and who in s["who"]) if who else None) or T(same, face=False)
+            return dict(got, near=True, why="not the scene the words name") if got else None
         if piece["show"] == "film":   # this film: with the actor in it, or (no actor named) a scene with none of the cast
             if who:
                 return T(lambda s: same(s) and who in s["who"])
@@ -928,8 +1008,9 @@ class Planner:
 
     def pieces(self, words, log=lambda _m: None):
         """The narration cut where each visual's words start. The hook (before the first actor's name card, at most
-        the first ~30 s) is film, in clips of any length; after it a stretch of film is cut into clips of 3-5 s, and a
-        stretch of photos into pictures of ~5.5 s."""
+        the first ~30 s) is film, in clips of any length; after it a stretch of film is cut into clips, and a
+        stretch of photos into pictures of ~5.5 s. A film stretch is cut where sentences end, so a clip lasts as long as
+        its words (2.5-8 s), not a fixed length."""
         edl, _end = whatif.cut_list({"shots": [(v["from"], i) for i, v in enumerate(self.pkg["visuals"])]}, words, log)
         hook_end = next((t0 for i, t0, _t1 in edl if self.pkg["visuals"][i]["card"] or t0 >= HOOK_MAX), HOOK_MAX)
         out = []
@@ -937,13 +1018,22 @@ class Planner:
             v = self.pkg["visuals"][i]
             hook = bool(t0 < hook_end - 0.01)  # numpy floats from Whisper would make it a numpy bool, which JSON refuses
             d = t1 - t0
-            n = (1 if v["show"] == "thenNow" else max(1, round(d / 6)) if hook
-                 else -(-d // CLIP_LONGEST) if v["show"] != "photo" else max(1, round(d / 5.5)))
-            n = int(n)
+            n = int(1 if v["show"] == "thenNow" else max(1, round(d / 6)) if hook
+                    else -(-d // CLIP_LONGEST) if v["show"] != "photo" else max(1, round(d / 5.5)))
+            cuts = [t0 + d * k / n for k in range(n)] + [t1]
+            if n > 1 and v["show"] != "photo" and not hook:   # move each cut to the nearest sentence end, else word
+                ends = [w[1] for w in words if t0 + CLIP_SHORTEST <= w[1] <= t1 - CLIP_SHORTEST and w[2].rstrip()[-1:] in ".!?,;:"]
+                starts = [w[0] for w in words if t0 + CLIP_SHORTEST <= w[0] <= t1 - CLIP_SHORTEST]
+                for k in range(1, n):
+                    near = [e for e in ends if abs(e - cuts[k]) <= 1.5] or starts
+                    if near:
+                        c = min(near, key=lambda e: abs(e - cuts[k]))
+                        if cuts[k - 1] + CLIP_SHORTEST <= c <= t1 - CLIP_SHORTEST:
+                            cuts[k] = c
             for k in range(n):
-                a, b = t0 + d * k / n, t0 + d * (k + 1) / n
+                a, b = cuts[k], cuts[k + 1]
                 text = " ".join(w[2] for w in words if a - 0.05 <= w[0] < b - 0.05)
-                out.append(dict({x: v[x] for x in ("show", "who", "tag", "years", "search", "people", "note")},
+                out.append(dict({x: v.get(x, "") for x in ("show", "who", "tag", "years", "search", "people", "note", "scene", "video", "at")},
                                 t0=round(a, 3), t1=round(b, 3), card=v["card"] and k == 0, v=i, text=text, hook=hook))
         return out
 
@@ -963,9 +1053,10 @@ class Planner:
                 if p.get("hook") or (p["kind"] == "clip") != (plan[-1]["kind"] == "clip"):
                     break
                 run_clip, run_other = (run_clip + 1, 0) if p["kind"] == "clip" else (0, run_other + 1)
-            over = played + d > CLIP_SHARE * elapsed
+            share, share_max = FILM_SHARE if self.pkg.get("kind") == "film" else (CLIP_SHARE, CLIP_SHARE_MAX)
+            over = played + d > share * elapsed
             still = not piece["hook"] and (run_clip >= MAX_RUN or (over and (run_other < MAX_RUN
-                                                                             or played + d > CLIP_SHARE_MAX * elapsed)))
+                                                                             or played + d > share_max * elapsed)))
             got = self.pick(piece, plan, still=still)
             if got and got["kind"] == "clip" and not piece["hook"]:
                 played += d
@@ -1058,6 +1149,33 @@ def own_file(piece, path):
     new.update(kind=kind, file=path, custom=True, ss=0.0, src=0.0, srcend=0.0, seen=piece.get("seen", []))
     if piece.get("name"):
         new["name"] = piece["name"]
+    return new
+
+
+def set_start(piece, start, stills_dir):
+    """The piece with its clip starting at `start` s (the user picked that part in the preview): kept inside the video,
+    as long as the piece. A film still is taken again from the middle of that part. No longer marked for checking."""
+    import cv2
+    src = piece.get("clip") if piece["kind"] == "still" else piece["file"]
+    if piece["kind"] not in ("clip", "still") or not src or not os.path.isfile(src):
+        raise CastError("Only a clip or a film still can start somewhere else.")
+    c = cv2.VideoCapture(src)
+    fps, frames = c.get(cv2.CAP_PROP_FPS) or 0, c.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    c.release()
+    d = piece["t1"] - piece["t0"]
+    total = frames / fps if fps > 0 else 0
+    if total and total < d:
+        raise CastError(f"This video is only {total:.1f} s long; this piece needs {d:.1f} s.")
+    ss = round(max(0.0, min(start, total - d if total else start)), 3)
+    new = dict(piece, ss=ss, near=False, why="")
+    if piece["kind"] == "still":
+        img = frame_at(src, ss + d / 2)
+        if img is None:
+            raise CastError("Can't read the video there.")
+        os.makedirs(stills_dir, exist_ok=True)
+        dst = os.path.join(stills_dir, hashlib.sha1(f"{src}|{ss + d / 2:.2f}".encode()).hexdigest()[:16] + ".jpg")
+        cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(dst)
+        new["file"] = dst
     return new
 
 
