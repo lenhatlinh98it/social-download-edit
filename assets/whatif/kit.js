@@ -75,6 +75,9 @@ const DEFS = `<defs>
  <radialGradient id="red" cx="540" cy="160" r="1300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ff2a1a" stop-opacity=".55"/><stop offset=".6" stop-color="#7a0a08" stop-opacity=".25"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
  <radialGradient id="beam" cx="0" cy="0" r="1"><stop offset="0" stop-color="#fff8d8" stop-opacity=".85"/><stop offset="1" stop-color="#fff8d8" stop-opacity="0"/></radialGradient>
  <linearGradient id="cone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffbe0" stop-opacity=".75"/><stop offset="1" stop-color="#fffbe0" stop-opacity="0"/></linearGradient>
+ <radialGradient id="hole"><stop offset="0" stop-color="#000"/><stop offset=".45" stop-color="#000"/><stop offset="1" stop-color="#fff"/></radialGradient>
+ <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="14"/></filter>
+ <filter id="softer" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="34"/></filter>
  <filter id="sepia"><feColorMatrix type="matrix" values=".39 .77 .19 0 0  .35 .69 .17 0 0  .27 .53 .13 0 0  0 0 0 1 0"/></filter><filter id="blur4"><feGaussianBlur stdDeviation="4"/></filter><filter id="blur12"><feGaussianBlur stdDeviation="12"/></filter>
 </defs>`;
 const vig = (o = 1) => `<rect width="${W}" height="${H}" fill="url(#vig)" opacity="${o}"/>`;
@@ -315,7 +318,20 @@ function chapter(lt, n, title) {
 const close = (who, pose = "stand", o = {}, lt = 0, bg = "") => `${bg}<g transform="${pushIn(lt, 540, 700, .04)}">${P(who, pose, 540, 2460, 2.9, o)}</g>`;
 const speedLines = (lt, vx = 540, vy = 960) => { const r = rng(3 + Math.floor(lt * 10)); let s = ""; for (let i = 0; i < 46; i++) { const a = r() * Math.PI * 2, d0 = 560 + r() * 260, d1 = d0 + 260 + r() * 420; s += `<line x1="${vx + Math.cos(a) * d0}" y1="${vy + Math.sin(a) * d0 * 1.5}" x2="${vx + Math.cos(a) * d1}" y2="${vy + Math.sin(a) * d1 * 1.5}" stroke="#fff3dc" stroke-opacity="${(.15 + r() * .3).toFixed(2)}" stroke-width="${(2 + r() * 6).toFixed(1)}" stroke-linecap="round"/>`; } return s; };
 const flash = (lt, a = 0, dur = .35) => lt < a ? "" : `<rect width="${W}" height="${H}" fill="#fff8e8" opacity="${clamp(1 - (lt - a) / dur, 0, 1)}"/>`;
-function rain(lt, n = 110) { let s = `<rect width="${W}" height="${H}" fill="#0a0c1a" opacity=".25"/>`; for (let i = 0; i < n; i++) { const x = (i * 97 + lt * 300) % W, y = ((i * 211) + lt * 2600) % H; s += `<line x1="${x}" y1="${y}" x2="${x - 14}" y2="${y + 70}" stroke="#a9b6e8" stroke-opacity=".55" stroke-width="3"/>`; } return s; }
+/* rain: o.wind (slant, px per drop), o.ground (y: drops splash there), o.gloom (darkening), o.top (y it starts at) */
+function rain(lt, n = 110, o = {}) {
+  const wind = o.wind ?? 14, gloom = o.gloom ?? .25, top = o.top || 0, bottom = o.ground || H;
+  let s = gloom ? `<rect width="${W}" height="${H}" fill="#0a0c1a" opacity="${gloom}"/>` : "";
+  for (let i = 0; i < n; i++) {
+    const len = 50 + (i % 5) * 12, sp = 2300 + (i % 7) * 120, x = ((i * 97 + lt * 300 + i * i * 13) % (W + 200)) - 100, y = top + ((i * 211) + lt * sp) % (bottom - top);
+    s += `<line x1="${x.toFixed(0)}" y1="${y.toFixed(0)}" x2="${(x - wind * len / 70).toFixed(0)}" y2="${(y + len).toFixed(0)}" stroke="#a9b6e8" stroke-opacity="${(.35 + (i % 4) * .1).toFixed(2)}" stroke-width="${2 + i % 3}"/>`;
+  }
+  if (o.ground) for (let i = 0; i < n / 4; i++) {   // little splashes where the drops land
+    const k = ((lt * 2.2 + i * .37) % 1), x = (i * 173 + Math.floor(lt * 2.2 + i * .37) * 311) % W;
+    s += `<ellipse cx="${x}" cy="${o.ground}" rx="${(4 + 16 * k).toFixed(1)}" ry="${(2 + 4 * k).toFixed(1)}" fill="none" stroke="#c9d4f4" stroke-width="2.5" opacity="${(.7 * (1 - k)).toFixed(2)}"/>`;
+  }
+  return s;
+}
 function snowfall(lt, n = 120, wind = 0) { let s = ""; for (let i = 0; i < n; i++) { const x = ((i * 89 + Math.sin(lt * 2 + i) * 30 + lt * wind) % W + W) % W, y = ((i * 173) + lt * 240) % H; s += `<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="${3 + i % 4}" fill="#fff" opacity=".85"/>`; } return s; }
 function campfire(lt, x, y, k = 1) {
   let g = `<ellipse cx="${x}" cy="${y + 18}" rx="${130 * k}" ry="${34 * k}" fill="#140d08"/>`;
@@ -323,6 +339,182 @@ function campfire(lt, x, y, k = 1) {
   const fl = (sc, col, ph) => { const sy = sc * k * (1 + .09 * Math.sin(lt * 17 + ph)), sx = sc * k * (1 + .04 * Math.sin(lt * 13 + ph)); return `<path transform="translate(${x},${y - 6}) scale(${sx.toFixed(3)} ${sy.toFixed(3)})" d="M-70,0 Q-92,-70 -48,-120 Q-46,-80 -24,-70 Q-34,-150 6,-210 Q10,-140 34,-120 Q44,-160 30,-190 Q96,-120 70,0 Z" fill="${col}" stroke="#170a0b" stroke-width="${sc === 1 ? 5 : 0}"/>`; };
   g += fl(1, "#e2572a", 0) + fl(.74, "#f39a35", 1.3) + fl(.46, "#ffd86b", 2.1);
   return g + `<ellipse cx="${x}" cy="${y - 80}" rx="${420 * k}" ry="${380 * k}" fill="#ff9a3c" opacity=".16"/>`;
+}
+
+/* ================= effects: weather, fire, smoke, water, light, explainer marks ================= */
+// points along a polyline: [x, y, angle] at share k (0-1) of its length
+function along(pts, k) {
+  const seg = []; let tot = 0;
+  for (let i = 1; i < pts.length; i++) { const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(l); tot += l; }
+  let d = clamp(k, 0, 1) * tot;
+  for (let i = 0; i < seg.length; i++) {
+    if (d <= seg[i] || i === seg.length - 1) { const a = pts[i], b = pts[i + 1], f = seg[i] ? clamp(d / seg[i], 0, 1) : 0;
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI, i]; }
+    d -= seg[i];
+  }
+  return [pts[0][0], pts[0][1], 0, 0];
+}
+const polyD = (pts) => "M" + pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" L");
+// the part of a polyline up to share k of its length
+function polyUpTo(pts, k) { const e = along(pts, k); return [...pts.slice(0, e[3] + 1), [e[0], e[1]]]; }
+
+/* lightning: a bolt from the sky at `at` s into the shot, with a double flash. o.x, o.y (where it ends), o.seed */
+function lightning(lt, at, o = {}) {
+  const k = lt - at;
+  if (k < 0 || k > .45) return "";
+  const r = rng(o.seed || 7), x0 = o.x ?? 540, y1 = o.y ?? 900, pts = [[x0 + (r() - .5) * 200, -20]];
+  while (pts[pts.length - 1][1] < y1) { const p = pts[pts.length - 1]; pts.push([p[0] + (r() - .5) * 120, Math.min(y1, p[1] + 60 + r() * 70)]); }
+  const on = k < .12 || (k > .2 && k < .3), d = polyD(pts);
+  return (on ? `<path d="${d}" fill="none" stroke="#9fc2ff" stroke-width="34" opacity=".35" filter="url(#soft)"/><path d="${d}" fill="none" stroke="#fff" stroke-width="9" stroke-linejoin="round"/>` : "")
+    + `<rect width="${W}" height="${H}" fill="#dfe8ff" opacity="${(on ? .45 : .12) * (1 - k / .45)}"/>`;
+}
+
+/* smoke rising from (x, y): soft puffs that grow and fade. o.n, o.rise (px/s), o.wind (px/s sideways), o.size,
+   o.col, o.op, o.life (s), o.start (s into the shot it starts; the plume builds from there), o.spread */
+function smoke(lt, x, y, o = {}) {
+  const n = o.n || 14, life = o.life || 3, rise = o.rise ?? 150, wind = o.wind || 0, size = o.size || 36, sp = o.spread ?? 1, op = o.op ?? .5;
+  let s = `<g filter="url(#soft)">`;
+  for (let i = 0; i < n; i++) {
+    const age = (lt + i * life / n) % life;
+    if (o.start !== undefined && lt - o.start < age) continue;
+    const k = age / life, px = x + wind * age + Math.sin(age * 2.2 + i) * 22 * sp, py = y - rise * age, r = size * (1 + k * 2.6 * sp);
+    s += `<circle cx="${px.toFixed(0)}" cy="${py.toFixed(0)}" r="${r.toFixed(0)}" fill="${o.col || "#cfcfcf"}" opacity="${(op * Math.sin(Math.PI * Math.min(1, k * 1.15))).toFixed(2)}"/>`;
+  }
+  return s + "</g>";
+}
+
+/* smoke (or fog, steam) filling a box: k = how thick, 0-1 (animate it: clamp(lt / 2, 0, 1)). o.x o.y o.w o.h, o.col;
+   o.d: an SVG path to fill instead of the whole box (a room's outline) */
+function fog(lt, k, o = {}) {
+  if (k <= 0) return "";
+  const x = o.x || 0, y = o.y || 0, w = o.w || W, h = o.h || H, id = "fog" + hashStr([x, y, w, h, o.d || ""]);
+  const shape = o.d ? `<path d="${o.d}"/>` : `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+  let s = `<clipPath id="${id}">${shape}</clipPath><g clip-path="url(#${id})" opacity="${clamp(k, 0, 1).toFixed(2)}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${o.col || "#d6d6ce"}" opacity=".55"/><g filter="url(#softer)">`;
+  for (let i = 0; i < 16; i++) {
+    const cx = x + ((i * 0.618) % 1) * w + Math.sin(lt * .5 + i) * 60, cy = y + h * (.15 + ((i * .37) % 1) * .8) + Math.cos(lt * .4 + i * 2) * 30;
+    s += `<ellipse cx="${cx.toFixed(0)}" cy="${cy.toFixed(0)}" rx="${(w * .22).toFixed(0)}" ry="${(h * .18).toFixed(0)}" fill="${i % 3 ? "#eeeee8" : "#b8b8b0"}" opacity=".75"/>`;
+  }
+  return s + "</g></g>";
+}
+
+/* warm (or any) light around a point, flickering like a flame. o.col, o.op, o.flicker (0 = steady) */
+function glow(lt, x, y, r, o = {}) {
+  const col = o.col || "#ff9a3c", id = "glw" + col.slice(1), f = o.flicker ?? 1;
+  const op = (o.op ?? .5) * (1 + f * (.07 * Math.sin(lt * 11) + .05 * Math.sin(lt * 23 + 1)));
+  return `<radialGradient id="${id}"><stop offset="0" stop-color="${col}" stop-opacity="1"/><stop offset=".4" stop-color="${col}" stop-opacity=".45"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></radialGradient><circle cx="${x}" cy="${y}" r="${r}" fill="url(#${id})" opacity="${op.toFixed(3)}"/>`;
+}
+
+/* darkness with lit holes: o = how dark, lights = [[x, y, r], ...] (a fire, a torch, a window) */
+function darkness(o, lights = [], col = "#04060f") {
+  const id = "dk" + hashStr(lights);
+  const box = `x="-300" y="-300" width="${W + 600}" height="${H + 600}"`;   // bigger than the frame: it may sit in a zoomed group
+  return `<mask id="${id}" maskUnits="userSpaceOnUse" ${box}><rect ${box} fill="#fff"/>${lights.map((l) => `<circle cx="${l[0]}" cy="${l[1]}" r="${l[2]}" fill="url(#hole)"/>`).join("")}</mask><rect ${box} fill="${col}" opacity="${o}" mask="url(#${id})"/>`;
+}
+
+/* flames only (no logs): a fire on anything. Adds its glow and sparks */
+function fire(lt, x, y, k = 1, o = {}) {
+  const fl = (sc, col, ph) => { const sy = sc * k * (1 + .1 * Math.sin(lt * 17 + ph)), sx = sc * k * (1 + .05 * Math.sin(lt * 13 + ph)); return `<path transform="translate(${x},${y}) scale(${sx.toFixed(3)} ${sy.toFixed(3)})" d="M-70,0 Q-92,-70 -48,-120 Q-46,-80 -24,-70 Q-34,-150 6,-210 Q10,-140 34,-120 Q44,-160 30,-190 Q96,-120 70,0 Z" fill="${col}" stroke="#170a0b" stroke-width="${sc === 1 ? 5 : 0}"/>`; };
+  return (o.glow === false ? "" : glow(lt, x, y - 90 * k, 420 * k)) + fl(1, "#e2572a", 0) + fl(.74, "#f39a35", 1.3) + fl(.46, "#ffd86b", 2.1) + (o.sparks === false ? "" : embers(lt, x, y - 120 * k, { h: 260 * k }));
+}
+
+/* sparks rising from a fire. o.n, o.h (how high), o.w (how wide) */
+function embers(lt, x, y, o = {}) {
+  let s = "";
+  const n = o.n || 10, h = o.h || 300, w = o.w || 60;
+  for (let i = 0; i < n; i++) { const k = (lt * .8 + i / n) % 1, px = x + Math.sin(i * 3.1) * w * k + Math.sin(lt * 6 + i) * 10, py = y - h * k;
+    s += `<circle cx="${px.toFixed(0)}" cy="${py.toFixed(0)}" r="${(4 - 2 * k).toFixed(1)}" fill="${i % 2 ? "#ffd86b" : "#ff8a2a"}" opacity="${(1 - k).toFixed(2)}"/>`; }
+  return s;
+}
+
+/* a torch on a wall: bracket, stick, small flame and its light */
+function torch(lt, x, y, k = 1) {
+  return glow(lt, x, y - 70 * k, 300 * k, { op: .55 }) + `<g stroke="#170a0b" stroke-width="5"><path d="M${x - 8 * k},${y} L${x + 8 * k},${y} L${x + 14 * k},${y - 60 * k} L${x - 14 * k},${y - 60 * k} Z" fill="#5a3520"/><rect x="${x - 22 * k}" y="${y - 70 * k}" width="${44 * k}" height="${16 * k}" fill="#3a3d42"/></g>` + fire(lt, x, y - 66 * k, .45 * k, { glow: false, sparks: false });
+}
+
+/* water drops falling from a ceiling (y0) to the floor (y1), each with a small splash. xs = where they fall */
+function drips(lt, xs, y0, y1, o = {}) {
+  const per = o.period || 1.3;
+  let s = "";
+  xs.forEach((x, i) => {
+    const k = ((lt + i * .53) % per) / per;
+    if (k < .2) { const g = k / .2; s += `<path transform="translate(${x} ${y0 + 6 * g}) scale(${(.4 + .6 * g).toFixed(2)})" d="M0,-12 Q11,4 0,12 Q-11,4 0,-12 Z" fill="#7cc8ff" stroke="#170a0b" stroke-width="3"/>`; }
+    else if (k < .6) { const f = (k - .2) / .4, y = y0 + (y1 - y0) * f * f; s += `<path transform="translate(${x} ${y.toFixed(0)})" d="M0,-16 Q12,4 0,12 Q-12,4 0,-16 Z" fill="#7cc8ff" stroke="#170a0b" stroke-width="3"/>`; }
+    else { const f = (k - .6) / .4; s += `<ellipse cx="${x}" cy="${y1}" rx="${(8 + 34 * f).toFixed(0)}" ry="${(3 + 9 * f).toFixed(0)}" fill="none" stroke="#9fd8ff" stroke-width="4" opacity="${(1 - f).toFixed(2)}"/>`
+      + (f < .5 ? `<circle cx="${x - 16 * f * 2}" cy="${y1 - 30 * Math.sin(Math.PI * f * 2)}" r="4" fill="#9fd8ff"/><circle cx="${x + 16 * f * 2}" cy="${y1 - 26 * Math.sin(Math.PI * f * 2)}" r="4" fill="#9fd8ff"/>` : ""); }
+  });
+  return s;
+}
+
+/* a puddle with ripples; k = its size, 0-1 (animate it to make it grow) */
+function puddle(lt, x, y, w, k = 1) {
+  if (k <= 0) return "";
+  const rx = w / 2 * k, ry = rx * .22;
+  let s = `<ellipse cx="${x}" cy="${y}" rx="${rx.toFixed(0)}" ry="${ry.toFixed(0)}" fill="#3f8fd0" opacity=".8" stroke="#1f5a8a" stroke-width="4"/><ellipse cx="${x - rx * .25}" cy="${y - ry * .3}" rx="${(rx * .35).toFixed(0)}" ry="${(ry * .25).toFixed(0)}" fill="#bfe6ff" opacity=".6"/>`;
+  for (let j = 0; j < 2; j++) { const f = (lt * .8 + j * .5) % 1; s += `<ellipse cx="${x}" cy="${y}" rx="${(rx * f).toFixed(0)}" ry="${(ry * f).toFixed(0)}" fill="none" stroke="#d8f0ff" stroke-width="3" opacity="${(.8 * (1 - f)).toFixed(2)}"/>`; }
+  return s;
+}
+
+/* running water along a path (a channel, a stream, a leak), with chevrons flowing the way it runs.
+   o.w (width), o.col, o.t0 + o.dur (it runs in along the path), o.arrows (count, 0 = none) */
+function stream(lt, pts, o = {}) {
+  const w = o.w || 22, col = o.col || "#3fa0e8", g = o.t0 === undefined ? 1 : easeOut((lt - o.t0) / (o.dur || 1));
+  if (g <= 0) return "";
+  const p = polyUpTo(pts, g), d = polyD(p);
+  let s = `<path d="${d}" fill="none" stroke="#123a5c" stroke-width="${w + 10}" stroke-linecap="round" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path d="${d}" fill="none" stroke="#d8f2ff" stroke-width="${(w * .25).toFixed(1)}" stroke-dasharray="26 48" stroke-dashoffset="${(-lt * 140).toFixed(0)}" stroke-linecap="round" opacity=".8"/>`;
+  const na = o.arrows ?? 3;
+  for (let j = 0; j < na; j++) { const e = along(p, (j / na + lt * .35) % 1); s += `<path transform="translate(${e[0].toFixed(0)} ${e[1].toFixed(0)}) rotate(${e[2].toFixed(0)})" d="M-10,-${w * .45} L6,0 L-10,${w * .45}" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`; }
+  return s;
+}
+
+/* gusts of wind: curling streaks blowing across. o.y0 o.y1 (band), o.n, o.dir (1 = to the right), o.speed, o.op */
+function wind(lt, o = {}) {
+  const n = o.n || 8, y0 = o.y0 ?? 200, y1 = o.y1 ?? 1300, dir = o.dir || 1, sp = o.speed || 900;
+  let s = "";
+  for (let i = 0; i < n; i++) {
+    const len = 180 + (i % 3) * 80, x = ((i * 377 + lt * sp * (.8 + (i % 4) * .15)) % (W + len + 400)) - len - 200, y = y0 + ((i * .618) % 1) * (y1 - y0) + Math.sin(lt * 3 + i) * 20;
+    const X = dir > 0 ? x : W - x, L = len * dir, curl = i % 3 === 0 ? ` q${24 * dir},-6 ${20 * dir},-30 q${-6 * dir},-20 ${-26 * dir},-8` : "";
+    s += `<path d="M${X.toFixed(0)},${y.toFixed(0)} q${(L * .5).toFixed(0)},-18 ${L},0${curl}" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity="${o.op ?? .55}"/>`;
+  }
+  return s;
+}
+
+/* leaves blown across the frame (wind, a storm). o.n, o.dir, o.col */
+function leaves(lt, o = {}) {
+  const n = o.n || 10, dir = o.dir || 1;
+  let s = "";
+  for (let i = 0; i < n; i++) { const x = ((i * 251 + lt * (500 + i * 40)) % (W + 200)) - 100, X = dir > 0 ? x : W - x, y = 200 + ((i * 397) % 1100) + Math.sin(lt * 4 + i) * 60, a = lt * 300 * (i % 2 ? 1 : -1) + i * 40;
+    s += `<path transform="translate(${X.toFixed(0)} ${y.toFixed(0)}) rotate(${a.toFixed(0)})" d="M-16,0 Q0,-12 16,0 Q0,12 -16,0 Z" fill="${o.col || ["#7aa83f", "#c98a2e", "#5f8f3a"][i % 3]}" stroke="#170a0b" stroke-width="2.5"/>`; }
+  return s;
+}
+
+/* cold breath: small clouds from a mouth at (x, y) every few seconds. o.dir (-1 = to the left), o.every */
+function breath(lt, x, y, o = {}) {
+  const every = o.every || 2, dir = o.dir || 1, k = (lt % every) / every, z = o.size || 1;
+  if (k > .55) return "";
+  const f = k / .55;
+  let s = `<g opacity="${(.8 * Math.sin(Math.PI * f)).toFixed(2)}">`;
+  for (let j = 0; j < 3; j++) s += `<circle cx="${(x + dir * (20 + 70 * f + j * 22) * z).toFixed(0)}" cy="${(y - (18 * f + j * 6) * z).toFixed(0)}" r="${((6 + 12 * f + j * 3) * z).toFixed(0)}" fill="#eef3fb"/>`;
+  return s + "</g>";
+}
+
+/* an explainer arrow drawn along a path (air flowing, smoke escaping, a route): dashed, with a head.
+   o.t0 + o.dur (it draws in), o.col, o.w */
+function flowArrow(lt, pts, o = {}) {
+  const g = easeOut((lt - (o.t0 || 0)) / (o.dur || .8));
+  if (g <= 0) return "";
+  const p = polyUpTo(pts, g), d = polyD(p), e = along(p, 1), col = o.col || "#ffa23c", w = o.w || 12;
+  return `<path d="${d}" fill="none" stroke="#170a0b" stroke-width="${w + 8}" stroke-dasharray="${w * 3} ${w * 1.6}" stroke-dashoffset="${(-lt * 60).toFixed(0)}" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" stroke-dasharray="${w * 3} ${w * 1.6}" stroke-dashoffset="${(-lt * 60).toFixed(0)}" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path transform="translate(${e[0].toFixed(0)} ${e[1].toFixed(0)}) rotate(${e[2].toFixed(0)})" d="M${-w * 2.4},${-w * 2} L${w * .8},0 L${-w * 2.4},${w * 2} Z" fill="${col}" stroke="#170a0b" stroke-width="5" stroke-linejoin="round"/>`;
+}
+
+/* a titled info card that pops in at t0: what this is called, and one line on why */
+function infoBadge(lt, t0, x, y, title, sub = "", o = {}) {
+  const col = o.col || "#ffd34d", w = Math.max(title.length * 36, sub.length * 17) + 90, h = sub ? 130 : 92;
+  return pop(lt, t0, `<g><rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="22" fill="#101a2c" fill-opacity=".9" stroke="${col}" stroke-width="5"/>`
+    + `<text x="${x}" y="${y + (sub ? -6 : 18)}" text-anchor="middle" font-family="${FONT}" font-size="56" fill="${col}">${title}</text>`
+    + (sub ? `<text x="${x}" y="${y + 40}" text-anchor="middle" font-family="${FONTB}" font-size="30" fill="#e8eef8">${sub}</text>` : "") + "</g>", x, y);
 }
 function tent(x, y, s = 1, col = "#e3c063") { return `<g transform="translate(${x} ${y}) scale(${s})" stroke="#170a0b" stroke-width="6" stroke-linejoin="round"><path d="M-220,0 L0,-330 L220,0 Z" fill="${col}"/><path d="M0,-330 L220,0 L80,0 Z" fill="${shade(col, -.25)}"/><path d="M-40,0 L0,-150 L40,0 Z" fill="#3a2414"/></g>`; }
 function palm(x, y, s = 1, lean = 1) { let g = `<g transform="translate(${x} ${y}) scale(${s})"><path d="M0,0 Q${40 * lean},-260 ${90 * lean},-520" fill="none" stroke="#170a0b" stroke-width="44" stroke-linecap="round"/><path d="M0,0 Q${40 * lean},-260 ${90 * lean},-520" fill="none" stroke="#8a6a44" stroke-width="32" stroke-linecap="round"/>`;
@@ -378,7 +570,7 @@ const S = {};
 let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0, LANG = "en";
 /* Japanese: every text in a heavy Japanese font (the Latin black fonts have no kana) */
 const JA_STYLE = `<style>text{font-family:"Yu Gothic UI","Yu Gothic","Meiryo",sans-serif !important;font-weight:700 !important}</style>`;
-function whatifSetup(o) { EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; LANG = o.lang === "ja" ? "ja" : "en"; }
+function whatifSetup(o) { Object.assign(LOOKS, o.characters || {}); EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; LANG = o.lang === "ja" ? "ja" : "en"; }
 function renderFrame(t) {
   const shot = EDL.find((e) => t >= e[1] && t < e[2]) || EDL[EDL.length - 1];
   const [name, a] = shot, lt = t - a, fn = S[name];

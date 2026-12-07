@@ -27,9 +27,17 @@ python whatif.py check story.json grid.jpg      # one frame per shot (narration 
   "voice": "Mako",
   "voiceStyle": "how it reads",
   "musicPrompt": "Instrumental only, no vocals. ...",
-  "shots": [["It's nine at", "storeWide"], ["A helicopter swings", "heliFly"]]
+  "shots": [["It's nine at", "storeWide"], ["A helicopter swings", "heliFly"]],
+  "characters": {
+    "tom": {"name": "Old Tom", "about": "a grumpy old park ranger", "skin": "#e0a87e", "hair": "#d8d8d8",
+            "hairStyle": "bald", "beard": "full", "jacket": "#3a4a2a", "hat": "flatcap", "body": 1.15}
+  }
 }
 ```
+
+- `characters`: the story's own cast. Each key is the name used in `P("tom", ...)`; the value is a look (the keys
+  of `person(look)`, see below) plus `name` and `about` (who they are, for the reader of the package). They are
+  added to LOOKS for this story only.
 
 - `shots`: `[words, scene]`. Each shot starts on its words, which must appear in the script in order. 3–4 words is
   enough. Cut on sentence starts. Aim for 2.5–3.5 s per shot (≈ 25 shots for 75 s). Split long sentences.
@@ -53,7 +61,7 @@ S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
 | `P(who, pose, x, y, scale, extra, flip)` | A person, feet at (x, y). About 700 px tall at scale 1 (1.2–1.4 for medium shots, 1.6–2.4 for close-ups). |
 | **Motion (in `extra`)** | Every `P()` breathes, sways, glances and blinks on its own (`still: true` turns that off). `act: [[t, "pose" \| {...}], ...]` changes the pose over the shot (seconds into the shot; the limbs move smoothly between keys). `move: [[t, dx, dy], ...]` walks or runs along a path (px), with the legs and arms swinging. `talk: true` moves the mouth on the narration's words, or `talk: [from, to]` within the shot. |
 | `person(look, pose)` | The raw drawing. `look`: a name from LOOKS, or `{skin, hair, hairStyle: short\|cap\|bun\|messy\|bald, cap, shirt, jacket, pants, shoes, body, zombie, glasses}` |
-| LOOKS | `you`, `jake` (red cap, big), `mia` (bun, glasses, jacket), `z1` `z2` `z3` (zombies) |
+| LOOKS | built in: `you`, `jake` (red cap, big), `mia` (bun, glasses, jacket), `z1` `z2` `z3` (zombies); plus the package's `characters` |
 | POSE | `stand talk point pointUp shrug scared cheer wave shamble hold holdBoth push run crouch paint noseHold` |
 | pose extras | `face: neutral\|happy\|scared\|shock\|smug\|angry\|sad\|zombie\|sleepy`, `mouth: "talk"`, `blink`, `head`, `lean`, `armL/armR/foreL/foreR/legL/legR` (+ swings the limb out/up), `hold: "<svg>"` (in the right hand) |
 | `pushIn(lt, cx, cy, k=.03, s0=1)` | A transform for the slow zoom. `s0` > 1 starts closer. |
@@ -71,12 +79,40 @@ S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
 | General places | `sky(lt, {time: day\|dawn\|sunset\|night\|storm\|noon, sun, moon, clouds})`; `land(lt, {time, terrain: desert\|canyon\|snow\|grass\|beach\|city\|dirt\|sea, far: mesas\|dunes\|mountains\|hills\|city\|none, horizon})`; `room(lt, {wall, floor: wood\|tile\|carpet\|stone, window: day\|night\|sunset, lamp, planks})`; `waves(lt, y)` |
 | Inserts | `poster(lt, {title, name, reward, who, stamp, stampAt})`; `paper(lt, {name, head: [..], who, sub})`; `mapCard(lt, {title, marks: [[x, y, label, red]], path: [[x, y]..], water})`; `chapter(lt, "II", "Title")`; `close(who, pose, extra, lt, bg)` (a face close-up) |
 | Props | `campfire(lt, x, y, k)`, `tent`, `palm`, `cactus`, `crate`, `moneyBag`, `goldBar`, `trainSide(lt, x, y, s, {cars})`, `rails(y)`, `ship(lt, x, y, s, {flag, sails})`, `oldCar(lt, x, y, s, color, {spin})`, `circusTent`, `cannon(x, y, s, angle)`, `filmCam`, `label(x, y, text, size)`; effects `speedLines(lt)`, `flash(lt, at)`, `rain(lt)`, `snowfall(lt, n, wind)` |
+| Effects (weather) | `rain(lt, n, {wind, ground, gloom})` (ground: splashes on that y), `snowfall`, `lightning(lt, at, {x, y})` (bolt + double flash), `wind(lt, {y0, y1, n, dir})` (gust streaks), `leaves(lt, {n, dir})` |
+| Effects (fire, smoke) | `fire(lt, x, y, k)` (flames + glow + sparks, on anything), `torch(lt, x, y)`, `embers(lt, x, y)`, `smoke(lt, x, y, {rise, wind, size, start})` (a rising plume), `fog(lt, k, {x, y, w, h, d})` (smoke filling a room; animate k), `breath(lt, x, y, {dir, size})` (cold) |
+| Effects (water) | `drips(lt, [xs], y0, y1)` (drops with splashes), `puddle(lt, x, y, w, k)` (ripples; k grows it), `stream(lt, [[x, y]..], {w, t0, dur})` (running water with flowing chevrons) |
+| Light | `glow(lt, x, y, r, {col, op})` (flickering light), `darkness(o, [[x, y, r]..])` (a dark room with lit holes around fires, torches, windows) |
+| Explainers | `flowArrow(lt, [[x, y]..], {t0, dur, col})` (a dashed arrow drawing itself: air, smoke, water paths), `infoBadge(lt, t0, x, y, "TITLE", "one line why")` |
 | Looks extras | `hat: cowboy\|tricorn\|bandana\|flatcap\|fedora\|beret\|tophat\|helmet\|captain\|chef\|crown` (+ `hatColor`), `beard: full\|stubble\|mustache\|goatee`, `hairStyle: long`, `kid: true, headScale: 1.45`, `dress`, `coatLong`. Poses also: `aim handsUp think sit fall sneak` |
 
 New places go in the story's scenes.js as functions, like the sets above. If one proves reusable, move it to kit.js.
 
+## Main character: Finn (since 2026-12-07)
+
+The channel is built around one hero, in every story: `P("finn", ...)` (LOOKS.finn in cast.js).
+
+- **Who:** Finn, 24, a curious, cheerful and very unlucky explorer who keeps ending up stuck in impossible places. He
+  survives on odd real facts, quick thinking and too much optimism; he talks to himself when it gets scary.
+- **Look (keep it the same every story):** chestnut swept hair, green eyes, freckles, a small scar through the left
+  eyebrow; red scarf (his grandpa's, a mountain rescuer); mustard field jacket with zip, collar, chest pocket, rolled
+  cuffs and elbow patches over a teal tee; green backpack; brown belt with pouch; gold watch; charcoal cargo pants
+  with knee patches; laced brown boots.
+- **Narration:** third person, naming him ("Finn wakes up in…", "Day three. Finn is out of water."), never "you"
+  (user, 2026-12-07).
+- **Side characters:** new for each story, declared in the package `characters`.
+- Detail options any look can use: `hairStyle: "swoop"`, `iris` (detailed eyes), `blush`, `freckles`, `scar`,
+  `gear` (jacket zip/collar/pocket/cuffs/patches, cargo pockets, knee patches), `hood`, `scarf`, `backpack` (+ `mat`),
+  `belt`, `watch`, `boots`.
+
 ## Story format (what the user wants)
 
-What If survival fiction: **you + Jake (dumb, funny) + Mia (smart)** stuck somewhere, told as a timeline ("Day one…",
-"Hour four…"). The danger rises, one or two real survival facts are woven in, and it ends on a comic or creepy twist.
+What If survival fiction: **Finn** (the main character, above) plus side characters made for this story (described
+in `characters`: a grumpy ranger, a kid sister, a dog owner…) stuck somewhere, told as a timeline ("Day one…",
+"Hour four…"). Jake and Mia are no longer the cast (user, 2026-12-07). The danger rises, one or two real survival facts are woven in,
+and it ends on a comic or creepy twist. **Hook first:** the first sentence states the stake in ≤ 12 words and the
+first shot (`flash0`) flashes forward to the biggest moment with the premise in big letters. Viewers left at 0:01
+when the videos opened on scene-setting (TikTok analytics, 2026-12-07). **Comment bait** (user, 2026-12-07): one
+hateable side character (selfish, smug, blames Finn, gets away with it) and one true "hot take" said so people
+argue, near the end.
 200–230 words. Voice Mako, a fast tense reading style, and a Flow Music prompt per story.

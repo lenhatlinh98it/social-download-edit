@@ -13,7 +13,10 @@ complete package: meta.json and scenes.js.
 
 ## Steps
 
-1. **Story:** a What If where you, Jake (dumb, funny) and Mia (smart) are stuck somewhere. Tell it as a timeline ("Day
+1. **Story:** a What If where Finn, the channel's main character (`P("finn", ...)`, README "Main character"), is
+   stuck somewhere, with side characters made for this story: describe them in meta.json `characters` (name, about,
+   look) and use those keys in `P()`. Never change Finn's look. Narrate in the third person, naming Finn ("Day one.
+   Finn wakes up…"), not "you". Tell it as a timeline ("Day
    one…", "Hour four…"). The danger rises, one or two real survival facts are woven in (check them first), and it ends
    on a twist. 200–230 words, so it runs over a minute. Use voice Mako, a fast tense reading style, and a Flow Music
    prompt ("Instrumental only, no vocals. …").
@@ -34,6 +37,19 @@ complete package: meta.json and scenes.js.
    user to paste it in the 2D-3D tab, pick music, and Render.
 
 ## Things that went wrong before
+
+- **Slow openings (TikTok analytics, 2026-12-07):** views were 99% For You, but most viewers left at 0:01. The
+  videos opened on scene-setting ("Sunday barbecue…", "It's nine at night…"). The first sentence must state the
+  stake in ≤ 12 words ("Zombies are breaking the glass, and Finn is trapped inside."). The first shot `flash0` is a
+  flash-forward of the story's biggest moment with the premise in big letters on a dark top band:
+  `S.flash0 = (lt, t) => S.<bigScene>(lt + 1.2, t) + `<rect width="1080" height="470" fill="#140d12" opacity=".9"/>` + pop(lt, .05, label(540, 250, "LINE 1", 104, "#ffd34d", -3) + label(540, 380, "LINE 2", 104, "#fff", -3), 540, 310)`.
+  The scene-setting opening comes after it.
+- **Too tame, no comments (user, 2026-12-07):** every story needs comment bait:
+  - **A hateable side character:** one side character is selfish, smug or blames Finn (hoards the water, takes the
+    credit, makes it worse) and gets away with it or is rewarded at the end. Their scenes show it (`face: "smug"`).
+    Keep it PG.
+  - **A hot take:** one bold, counterintuitive claim that is TRUE (check it; no invented numbers), said so people
+    argue ("Hot take: …"), near the end. The last line is something viewers want to dispute or take sides on.
 
 - Static characters (the user's main complaint, 2026-12-01): every person in every shot needs an `act` (a pose change) or a `move` (walking in or out, stepping closer). Look for the verb in the narration and act it out: "catches you" → walks in and aims; "laughs" → leans back; "tosses the key" → throws, then turns and walks away.
 

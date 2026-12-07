@@ -28,6 +28,10 @@ const LOOKS = {
   you: { skin: "#f0bf98", hair: "#3a2418", hairStyle: "short", shirt: "#2f6fb0", jacket: null, pants: "#2d3340", shoes: "#e9e4da" },
   jake: { skin: "#e8b48c", hair: "#c06a2a", hairStyle: "cap", cap: "#d8432f", shirt: "#3fa34d", pants: "#4b4a52", shoes: "#2a2a30", body: 1.22 },
   mia: { skin: "#c98d66", hair: "#1d1210", hairStyle: "bun", shirt: "#7d4fb0", jacket: "#2b2f45", pants: "#232634", shoes: "#c94f4f", glasses: true },
+  // the channel's main character (2026-12-07): Finn, see README "Main character"
+  finn: { skin: "#f2c29c", hair: "#6b3a1e", hairStyle: "swoop", iris: "#3c8a68", blush: true, scar: true, freckles: true,
+    shirt: "#2e6f73", jacket: "#e39a2d", gear: true, hood: true, scarf: "#c8352b", backpack: "#3f5a46",
+    belt: "#5a3a22", watch: true, pants: "#4a4f5a", shoes: "#6a4426", boots: true, headScale: 1.08 },
   z1: { skin: "#9fb58e", hair: "#2b2b2b", hairStyle: "messy", shirt: "#5d6b4a", pants: "#3b3530", shoes: "#2a2420", zombie: true },
   z2: { skin: "#a7b897", hair: "#5a3a22", hairStyle: "bald", shirt: "#7a4a4a", pants: "#2e2a2a", shoes: "#2a2420", zombie: true, body: 1.18 },
   z3: { skin: "#93ab88", hair: "#7a5a3a", hairStyle: "bun", shirt: "#55606e", pants: "#2a2e36", shoes: "#2a2420", zombie: true },
@@ -42,13 +46,23 @@ function face(L, pose) {
     if (f === "happy") return line(`M${x - 11},-646 Q${x},-658 ${x + 11},-646`, 5);
     const big = f === "shock" || f === "scared";
     const r = big ? 11 : 8.5, py = f === "sad" ? -645 : -649;
+    if (L.iris) {   // detailed eyes: coloured iris, pupil, a catchlight and a heavier upper lid
+      const R = big ? 13 : 11, ir = big ? 6 : 7.5, dx = f === "smug" ? 3 : 0;
+      return `<ellipse cx="${x}" cy="${py}" rx="${R}" ry="${R * 1.18}" fill="#fdfaf3" stroke="${INK}" stroke-width="3"/>`
+        + `<circle cx="${x + dx}" cy="${py + 2}" r="${ir}" fill="${L.iris}"/><circle cx="${x + dx}" cy="${py + 2}" r="${ir * .5}" fill="${INK}"/>`
+        + `<circle cx="${x + dx + 2.6}" cy="${py - 1.5}" r="2.6" fill="#fff"/>`
+        + line(`M${x - R - 1},${py - 4} Q${x},${py - R * 1.5} ${x + R + 1},${py - 4}`, 5);
+    }
     return `<ellipse cx="${x}" cy="${py}" rx="${r}" ry="${r * 1.15}" fill="#fbf6ec" stroke="${INK}" stroke-width="3"/><circle cx="${x + (f === "smug" ? 3 : 0)}" cy="${py + 1}" r="${big ? 4 : 4.6}" fill="${INK}"/>`;
   };
   s += eye(-21, -1) + eye(21, 1);
   const brow = { angry: [[-34, -672, -10, -662], [10, -662, 34, -672]], sad: [[-34, -664, -10, -672], [10, -672, 34, -664]],
     scared: [[-34, -668, -10, -676], [10, -676, 34, -668]], shock: [[-34, -680, -10, -684], [10, -684, 34, -680]],
     smug: [[-34, -668, -10, -668], [10, -674, 34, -670]] }[f] || [[-34, -670, -10, -668], [10, -668, 34, -670]];
-  if (!z) for (const [a, b, c, d] of brow) s += line(`M${a},${b} L${c},${d}`, 5.5);
+  if (!z) for (const [a, b, c, d] of brow) s += L.iris ? line(`M${a},${b - 2} Q${(a + c) / 2},${(b + d) / 2 - 6} ${c},${d - 2}`, 7.5, shade(L.hair, -0.35)) : line(`M${a},${b} L${c},${d}`, 5.5);
+  if (L.scar && !z) s += line("M-27,-679 L-24,-668", 6, L.skin) + line("M-31,-686 L-21,-658", 2.5, shade(L.skin, -0.35));
+  if (L.blush && !z) s += `<ellipse cx="-34" cy="-622" rx="11" ry="5.5" fill="#ff7a6a" opacity=".32"/><ellipse cx="34" cy="-622" rx="11" ry="5.5" fill="#ff7a6a" opacity=".32"/>`;
+  if (L.freckles && !z) for (const [fx, fy] of [[-40, -630], [-32, -634], [-36, -626], [32, -634], [40, -630], [36, -626]]) s += `<circle cx="${fx}" cy="${fy}" r="1.8" fill="${shade(L.skin, -0.35)}"/>`;
   if (L.glasses && !z) s += `<g fill="none" stroke="${INK}" stroke-width="3.5"><circle cx="-21" cy="-649" r="15"/><circle cx="21" cy="-649" r="15"/><path d="M-6,-650 L6,-650"/></g>`;
   s += line("M1,-640 L-4,-626 L5,-624", 3);
   const talk = pose.mouth === "talk";
@@ -74,6 +88,14 @@ function hairTop(L) {
       + part("M-26,-726 Q-28,-760 0,-762 Q28,-760 26,-726 Q0,-716 -26,-726 Z", H, "M6,-764 L32,-764 L32,-720 L8,-720 Z", Hs, 4.5);
     case "messy": return part("M-54,-654 L-60,-690 L-44,-688 L-46,-716 L-22,-704 L-12,-730 L4,-708 L22,-728 L28,-702 L50,-712 L46,-686 L60,-684 L52,-654 Q40,-682 0,-688 Q-40,-682 -54,-654 Z", H, null, null, 4.5);
     case "bald": return line("M-30,-700 Q0,-712 30,-700", 2.5, shade(L.skin, -0.25));
+    case "swoop": {   // a full head of hair with a fringe swept to one side, a cowlick, and shine
+      const Hl = shade(H, 0.28);
+      return part("M-56,-650 Q-66,-700 -42,-734 Q-6,-760 34,-746 Q66,-730 62,-690 L58,-650 Q52,-690 30,-690 Q34,-676 10,-664 Q14,-680 -2,-690 Q-14,-674 -40,-662 Q-30,-676 -38,-690 Q-50,-680 -56,-650 Z",
+        H, "M18,-770 L80,-770 L80,-646 L52,-660 Q50,-700 18,-718 Z", Hs, 5.5)
+        + part("M12,-752 Q20,-768 34,-766 Q26,-760 28,-748 Z", H, null, null, 4)
+        + part("M-56,-656 L-60,-622 L-50,-626 L-50,-652 Z", H, null, null, 3.5) + part("M56,-656 L60,-622 L50,-626 L50,-652 Z", Hs, null, null, 3.5)
+        + line("M-36,-724 Q-12,-744 18,-738", 6, Hl) + line("M-44,-704 Q-36,-716 -24,-720", 4, Hl) + line("M24,-706 Q12,-686 2,-678", 3, Hs);
+    }
     case "long": return part("M-56,-560 Q-70,-640 -58,-690 Q-30,-730 0,-728 Q30,-730 58,-690 Q70,-640 56,-560 Q40,-600 44,-660 Q20,-690 0,-692 Q-30,-686 -44,-660 Q-40,-600 -56,-560 Z", H, "M20,-734 L76,-734 L76,-556 L40,-556 Z", Hs, 5);
     default: return part("M-54,-652 Q-60,-716 0,-724 Q60,-716 54,-652 Q44,-682 12,-688 Q20,-700 6,-704 Q-20,-688 -54,-652 Z", H, "M12,-726 L64,-726 L64,-650 L22,-680 Z", Hs, 5);
   }
@@ -131,18 +153,54 @@ function person(look, pose = {}) {
     const thigh = `M${x - 36},-350 L${x + 36},-350 L${x + 30},-190 L${x - 30},-190 Z`, shin = `M${x - 30},-200 L${x + 30},-200 L${x + 28},-46 L${x - 28},-46 Z`;
     const shoe = `M${x - 30},-52 L${x + 30},-52 L${x + 32},-20 Q${x + sd * 62},-18 ${x + sd * 64},0 L${x - sd * 30},0 Q${x - 32},-24 ${x - 30},-52 Z`;
     const shS = `M${x + 6},-360 L${x + 50},-360 L${x + 50},-40 L${x + 8},-40 Z`;
-    return part(shin, L.pants, sd > 0 ? shS : null, pantsSh, 5, tear(x, -120)) + part(shoe, L.shoes, `M${x - 40},-14 L${x + 70},-14 L${x + 70},0 L${x - 40},0 Z`, shade(L.shoes, -0.3))
-      + part(thigh, L.pants, sd > 0 ? shS : null, pantsSh);
+    const knee = L.gear ? part(`M${x - 24},-198 Q${x},-206 ${x + 24},-198 L${x + 22},-160 Q${x},-154 ${x - 22},-160 Z`, shade(L.pants, -0.15), null, null, 3.5) : "";
+    let g = part(shin, L.pants, sd > 0 ? shS : null, pantsSh, 5, tear(x, -120)) + knee;
+    if (L.boots) {   // laced boots up the shin, a cuff on top, a pale sole
+      const bc = L.shoes, bs = shade(bc, -0.3);
+      g += part(`M${x - 33},-122 L${x + 33},-122 L${x + 32},-40 L${x - 32},-40 Z`, bc, sd > 0 ? `M${x + 8},-130 L${x + 44},-130 L${x + 44},-36 L${x + 8},-36 Z` : null, bs, 5)
+        + part(`M${x - 35},-126 L${x + 35},-126 L${x + 35},-106 L${x - 35},-106 Z`, bs, null, null, 4);
+      for (let y = -98; y < -50; y += 14) g += line(`M${x - 12},${y} L${x + 12},${y + 8} M${x + 12},${y} L${x - 12},${y + 8}`, 2.5, shade(bc, 0.45));
+      g += part(shoe, bc, `M${x - 40},-24 L${x + 70},-24 L${x + 70},-14 L${x - 40},-14 Z`, bs) + part(`M${x - 31},-12 L${x + sd * 64},-12 L${x + sd * 64},0 L${x - sd * 30},0 Z`, "#d8cdb4", null, null, 4);
+    } else g += part(shoe, L.shoes, `M${x - 40},-14 L${x + 70},-14 L${x + 70},0 L${x - 40},0 Z`, shade(L.shoes, -0.3));
+    g += part(thigh, L.pants, sd > 0 ? shS : null, pantsSh);
+    if (L.gear) g += part(`M${x + sd * 10 - 20},-300 L${x + sd * 10 + 20},-300 L${x + sd * 10 + 19},-236 L${x + sd * 10 - 19},-236 Z`, shade(L.pants, -0.12), null, null, 3.5)
+      + part(`M${x + sd * 10 - 22},-304 L${x + sd * 10 + 22},-304 L${x + sd * 10 + 22},-284 L${x + sd * 10 - 22},-284 Z`, shade(L.pants, -0.22), null, null, 3.5);
+    return g;
   };
   const legs = joint(-34 * bw, -330, P.legL, leg(-1)) + joint(34 * bw, -330, -P.legR, leg(1));
   const tw = 92 * bw;
   const torsoD = `M${-tw},-560 Q${-tw - 6},-470 ${-tw + 16},-352 L${tw - 16},-352 Q${tw + 6},-470 ${tw},-560 Q0,-590 ${-tw},-560 Z`;
   let torso = part(torsoD, L.shirt, `M14,-590 L${tw + 10},-590 L${tw + 10},-340 L30,-340 Q44,-470 14,-590 Z`, shirtSh, 5.5, dirt + tear(-30, -470) + tear(40, -400));
-  if (L.jacket) for (const sd of [-1, 1]) torso += part(`M${sd * 16},-576 L${sd * tw},-558 Q${sd * (tw + 6)},-470 ${sd * (tw - 16)},-352 L${sd * 26},-352 Z`, L.jacket, sd > 0 ? `M${sd * 16},-590 L${sd * (tw + 10)},-590 L${sd * (tw + 10)},-340 L${sd * 40},-340 Z` : null, shade(L.jacket, -0.3), 5);
+  if (L.jacket) for (const sd of [-1, 1]) torso += part(`M${sd * 16},-576 L${sd * tw},-558 Q${sd * (tw + 6)},-470 ${sd * (tw - 16)},-352 L${sd * 26},-352 Z`, L.jacket, sd > 0 ? `M${sd * 16},-590 L${sd * (tw + 10)},-590 L${sd * (tw + 10)},-340 L${sd * 40},-340 Z` : null, shade(L.jacket, -0.3), 5,
+    L.gear ? `<g clip-path="CLIP"><rect x="${-tw - 20}" y="-378" width="${2 * tw + 40}" height="30" fill="${shade(L.jacket, -0.2)}"/>${sd < 0 ? `<path d="M${-tw + 4},-552 Q${-tw - 2},-470 ${-tw + 18},-380" stroke="${shade(L.jacket, 0.3)}" stroke-width="9" fill="none"/>` : ""}</g>` : "");
+  if (L.jacket && L.gear) {   // zip teeth, collar flaps, a chest pocket
+    const J = L.jacket, Jl = shade(J, 0.18);
+    for (const sd of [-1, 1]) torso += line(`M${sd * 20},-568 L${sd * 28},-358`, 4, "#8a8f98") + `<path d="M${sd * 20},-568 L${sd * 28},-358" stroke="#d8dce2" stroke-width="2" stroke-dasharray="3 5" fill="none"/>`
+      + part(`M${sd * 14},-580 L${sd * 62},-566 L${sd * 36},-512 Z`, sd > 0 ? shade(J, -0.12) : Jl, null, null, 4.5);
+    torso += part("M-74,-508 L-36,-508 L-38,-458 L-72,-458 Z", shade(J, -0.08), null, null, 4) + part("M-76,-512 L-34,-512 L-36,-490 L-74,-490 Z", shade(J, -0.2), null, null, 4)
+      + `<circle cx="-55" cy="-498" r="4.5" fill="#d8cdb4" stroke="${INK}" stroke-width="2.5"/>`;
+  }
+  if (L.backpack) {   // straps over the shoulders, a chest strap with a buckle
+    const B = shade(L.backpack, -0.2);
+    for (const sd of [-1, 1]) torso += part(`M${sd * (tw - 42)},-574 L${sd * (tw - 16)},-570 L${sd * (tw - 26)},-372 L${sd * (tw - 50)},-376 Z`, B, null, null, 4.5)
+      + part(`M${sd * (tw - 48)},-420 L${sd * (tw - 22)},-418 L${sd * (tw - 24)},-398 L${sd * (tw - 50)},-400 Z`, "#9aa0a8", null, null, 3);
+    torso += part(`M${-tw + 44},-482 L${tw - 44},-482 L${tw - 44},-468 L${-tw + 44},-468 Z`, B, null, null, 3.5) + part("M-12,-488 L12,-488 L12,-462 L-12,-462 Z", "#2a2a30", null, null, 3);
+  }
   if (L.dress) torso += part(`M${-tw + 10},-372 L${tw - 10},-372 L${tw + 40},-120 Q0,-100 ${-tw - 40},-120 Z`, L.dress, `M20,-380 L${tw + 50},-380 L${tw + 50},-100 L40,-100 Z`, shade(L.dress, -0.25), 5.5);
   else if (L.coatLong) for (const sd of [-1, 1]) torso += part(`M${sd * 20},-560 L${sd * tw},-556 L${sd * (tw + 22)},-170 L${sd * 34},-170 Z`, L.coatLong, null, null, 5);
+  else if (L.belt) torso += part(`M${-tw + 14},-368 L${tw - 14},-368 L${tw - 14},-342 L${-tw + 14},-342 Z`, L.belt, null, null, 4)
+    + part("M-15,-372 L15,-372 L15,-338 L-15,-338 Z", "#c9ced6", "M2,-376 L20,-376 L20,-334 L2,-334 Z", "#9aa0a8", 3.5)
+    + part(`M${tw - 62},-366 L${tw - 24},-366 L${tw - 26},-322 L${tw - 60},-322 Z`, shade(L.belt, 0.15), null, null, 3.5);
   else torso += part(`M${-tw + 14},-366 L${tw - 14},-366 L${tw - 14},-342 L${-tw + 14},-342 Z`, shade(L.pants, -0.45), null, null, 4);
-  const neck = part("M-20,-602 L20,-602 L22,-560 L-22,-560 Z", L.skin, "M4,-602 L30,-602 L30,-556 L6,-556 Z", skinSh, 4);
+  let neck = part("M-20,-602 L20,-602 L22,-560 L-22,-560 Z", L.skin, "M4,-602 L30,-602 L30,-556 L6,-556 Z", skinSh, 4);
+  if (L.hood) neck = part("M-66,-556 Q-74,-598 -40,-612 Q0,-622 40,-612 Q74,-598 66,-556 Q0,-576 -66,-556 Z", shade(L.jacket || L.shirt, -0.18), null, null, 5) + neck;
+  if (L.scarf) {   // a scarf round the neck, the knot on one side and a tail that flutters
+    const S = L.scarf, Ss = shade(S, -0.28), fl = 8 * Math.sin((typeof NOW_T !== "undefined" ? NOW_T : 0) * 4);
+    neck += part("M-50,-600 Q0,-584 50,-600 L54,-566 Q0,-548 -54,-566 Z", S, "M10,-606 L60,-606 L60,-546 L16,-546 Z", Ss, 5)
+      + line("M-46,-588 Q0,-574 46,-588", 2.5, Ss);
+    neck += part(`M16,-566 Q30,-540 ${34 + fl / 2},-500 L${44 + fl},-468 L${38 + fl},-476 L${32 + fl},-464 L${26 + fl},-474 L${20 + fl},-466 Q${18 + fl / 2},-520 4,-560 Z`, S, `M20,-566 L60,-566 L60,-460 L30,-460 Z`, Ss, 4.5)
+      + part("M6,-578 Q26,-584 34,-566 Q26,-552 8,-556 Z", Ss, null, null, 4);
+  }
   // head
   const headD = "M-50,-668 Q-54,-628 -40,-606 Q-22,-584 0,-582 Q22,-584 40,-606 Q54,-628 50,-668 Q48,-712 0,-714 Q-48,-712 -50,-668 Z";
   let head = part("M-56,-650 Q-68,-642 -60,-626 Q-54,-620 -48,-628 Z", L.skin, null, null, 3.5) + part("M56,-650 Q68,-642 60,-626 Q54,-620 48,-628 Z", skinSh, null, null, 3.5);
@@ -160,12 +218,21 @@ function person(look, pose = {}) {
     const sleeve = L.jacket || L.shirt, slSh = shade(sleeve, -0.28);
     const shU = sd > 0 ? `M${x + 6},-580 L${x + 36},-580 L${x + 36},-410 L${x + 6},-410 Z` : null;
     let g = (hold || "") + part(hand, L.skin, sd > 0 ? `M${x + 2},-322 L${x + 30},-322 L${x + 30},-256 L${x + 2},-256 Z` : null, skinSh, 4.5);
-    const foreArm = L.jacket ? part(fore, L.jacket, sd > 0 ? `M${x + 4},-436 L${x + 30},-436 L${x + 30},-300 L${x + 4},-300 Z` : null, slSh, 5) : part(fore, L.skin, sd > 0 ? `M${x + 4},-436 L${x + 30},-436 L${x + 30},-300 L${x + 4},-300 Z` : null, skinSh, 5, tear(x, -380));
+    let foreArm = L.jacket ? part(fore, L.jacket, sd > 0 ? `M${x + 4},-436 L${x + 30},-436 L${x + 30},-300 L${x + 4},-300 Z` : null, slSh, 5) : part(fore, L.skin, sd > 0 ? `M${x + 4},-436 L${x + 30},-436 L${x + 30},-300 L${x + 4},-300 Z` : null, skinSh, 5, tear(x, -380));
+    if (L.gear && L.jacket) foreArm += part(`M${x - 23},-340 L${x + 23},-340 L${x + 21},-312 L${x - 21},-312 Z`, shade(L.jacket, 0.12), null, null, 4)
+      + line(`M${x - 20},-330 L${x + 20},-330`, 2, shade(L.jacket, -0.25));
+    if (L.watch && sd < 0) foreArm += part(`M${x - 21},-352 L${x + 21},-352 L${x + 21},-338 L${x - 21},-338 Z`, "#2a2a30", null, null, 3)
+      + `<circle cx="${x + 8}" cy="-345" r="9" fill="#f2c14e" stroke="${INK}" stroke-width="3"/><path d="M${x + 8},-350 L${x + 8},-345 L${x + 12},-343" stroke="${INK}" stroke-width="2" fill="none"/>`;
     const foreG = joint(x, -424, -sd * f, foreArm + g);
-    return joint(x, -548, -sd * a, foreG + part(upper, sleeve, shU, slSh, 5));
+    const patch = L.gear && L.jacket ? part(`M${x - 16},-468 Q${x},-476 ${x + 16},-468 L${x + 15},-432 Q${x},-426 ${x - 15},-432 Z`, shade(L.jacket, -0.18), null, null, 3.5) : "";
+    return joint(x, -548, -sd * a, foreG + part(upper, sleeve, shU, slSh, 5) + patch);
   };
   const armL = arm(-1, P.armL, P.foreL, P.holdL), armR = arm(1, P.armR, P.foreR, P.hold);
-  const out = `<g transform="rotate(${P.lean} 0 -300)">${legs}${torso}${armL}${neck}${heads}${armR}</g>`;
+  // a backpack behind the body (its top and a rolled mat show over the shoulders)
+  const pack = L.backpack ? part(`M${-tw + 6},-604 Q0,-650 ${tw - 6},-604 L${tw + 16},-386 L${-tw - 16},-386 Z`, L.backpack, `M10,-660 L${tw + 30},-660 L${tw + 30},-380 L20,-380 Z`, shade(L.backpack, -0.28), 5.5)
+    + (!L.mat ? "" : part("M-86,-662 Q-96,-644 -86,-626 L86,-626 Q96,-644 86,-662 Z", L.mat || "#6f8f5f", "M-90,-644 L96,-644 L96,-620 L-90,-620 Z", shade(L.mat || "#6f8f5f", -0.25), 4.5)
+    + line("M-40,-662 L-40,-626 M40,-662 L40,-626", 4, "#5a3a22")) : "";
+  const out = `<g transform="rotate(${P.lean} 0 -300)">${pack}${legs}${torso}${armL}${neck}${heads}${armR}</g>`;
   return L.kid ? `<g transform="scale(.62)">${out}</g>` : out;
 }
 
