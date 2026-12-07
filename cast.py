@@ -134,7 +134,7 @@ def load_package(text):
            "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {},
            "short": [str(q).strip() for q in p.get("short") or [] if str(q).strip()],
            "thumbnail": {k: str(v).strip() for k, v in (p.get("thumbnail") or {}).items()
-                         if k in ("then", "now") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
+                         if k in ("then", "now", "text") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
     pkg["visuals"] = _visuals(p.get("visuals"), pkg)
     return pkg
 
@@ -1317,14 +1317,26 @@ def thumbnail_prompt(pkg, who, has_set):
     return " ".join(lines)
 
 
+def _text_width(ff, textfile, size, work):
+    """How wide `textfile` is in pixels in the channel font at `size`, as ffmpeg draws it."""
+    import cv2
+    png = os.path.join(work, "measure.png")
+    _run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=4000x{size * 2}", "-vf",
+          f"drawtext=fontfile='{BLACK}':textfile={textfile}:fontsize={size}:fontcolor=white:x=20:y={size // 2}",
+          "-frames:v", "1", png], cwd=work)
+    cols = (imread(png).max(axis=(0, 2)) > 100).nonzero()[0]
+    return max(1, int(cols[-1] - cols[0] + 1)) if len(cols) else size * 10
+
+
 def thumbnail_title(ff, src, dst, pkg, work):
     """The title over the drawn picture in the channel's font, as on the channel's thumbnails: the film and its year
     in white, "CAST - THEN AND NOW" in yellow under it, both outlined in black. A video about one person has its own
-    title instead: the part before ":" in white (else the person), the part after it in yellow. A 1280 x 720 JPEG."""
+    title instead (or the package's `thumbnail` "text"): the part before ":" in white (else the person), the part
+    after it in yellow. A 1280 x 720 JPEG."""
     os.makedirs(work, exist_ok=True)
     film, year = pkg["film"], pkg.get("year")
     if len(pkg["cast"]) == 1:
-        head, _, tail = (pkg.get("title") or "").partition(":")
+        head, _, tail = ((pkg.get("thumbnail") or {}).get("text") or pkg.get("title") or "").partition(":")
         top = (head.strip() if tail.strip() else pkg["cast"][0]["name"]).upper()
         low = (tail.strip() or "THEN AND NOW").upper()
     else:
@@ -1336,11 +1348,18 @@ def thumbnail_title(ff, src, dst, pkg, work):
         f.write(low)
     fit = lambda text, most: min(most, int(1180 / (len(text) * 0.66)))  # noqa: E731 - about the font's letter width
     f2 = fit(low, 96)
-    f1 = min(fit(top, 104), round(f2 * 1.1)) if len(pkg["cast"]) != 1 else fit(top, 110)
+    f1 = min(fit(top, 104), round(f2 * 1.1))
+    x = "(w-tw)/2"
+    if len(pkg["cast"]) == 1:  # one block, measured in the font itself: the lower line a little smaller, both lines
+        w1 = _text_width(ff, "thumb_top.txt", 100, work)  # starting at the same left edge
+        w2 = _text_width(ff, "thumb_low.txt", 100, work)
+        f1 = min(130, int(100 * 1180 / max(w1, w2 * 0.8)))
+        f2 = int(f1 * 0.8)
+        x = str(max(40, (1280 - max(w1 * f1, w2 * f2) // 100) // 2))
     y2 = 720 - 34 - f2
     y1 = y2 - f1 - 14
     text = lambda fn, size, y, col: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
-                                     f"borderw={max(5, size // 12)}:bordercolor=black:x=(w-tw)/2:y={y}")
+                                     f"borderw={max(5, size // 12)}:bordercolor=black:x={x}:y={y}")
     _run([ff, "-v", "error", "-y", "-i", src, "-vf",
           "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
           + text("thumb_top.txt", f1, y1, "white") + "," + text("thumb_low.txt", f2, y2, "0xffe600"),
