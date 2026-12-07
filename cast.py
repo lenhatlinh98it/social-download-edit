@@ -1658,9 +1658,11 @@ def _bars(src, t):
     return n
 
 
-def make_short(ff, plan, words, short, src, dst, work, yunet, progress=lambda _v: None, cancel=lambda: False):
+def make_short(ff, plan, words, short, src, dst, work, yunet, progress=lambda _v: None, cancel=lambda: False,
+               cut_bottom=0):
     """A vertical Short from the rendered video `src`: the package's best lines joined in order, every shot filling
-    the frame (black bars cut away), the crop following faces as Smart cut does, with captions. Returns its length."""
+    the frame (black bars cut away), the crop following faces as Smart cut does, with captions. `cut_bottom` px are
+    cut off the bottom of the video too (captions burned into an older render). Returns its length."""
     if not short:
         raise CastError('The package has no "short" list: add the best lines of the script (40-50 s in all) as '
                         '"short": ["…", "…"], then paste it again.')
@@ -1669,14 +1671,18 @@ def make_short(ff, plan, words, short, src, dst, work, yunet, progress=lambda _v
     for f in glob.glob(os.path.join(work, "*")):
         os.remove(f)
     files, cuts, length = [], [], 0.0
-    shots = [(max(p["t0"], a), min(p["t1"], b), a, b) for a, b in parts for p in plan
+    shots = [(max(p["t0"], a), min(p["t1"], b), a, b, p) for a, b in parts for p in plan
              if p["t1"] > a + 0.01 and p["t0"] < b - 0.01]
-    for k, (s0, s1, a, b) in enumerate(shots):  # one file per shot, so each gets its own bars cut away
+    named = {(a, b) for s0, s1, a, b, p in shots if p.get("name")}  # a line with a name card: crop it all alike
+    for k, (s0, s1, a, b, p) in enumerate(shots):  # one file per shot, so each gets its own bars cut away
         if cancel():
             raise CastError("Cancelled")
         progress(0.6 * k / len(shots))
         bar = min(_bars(src, s0 + (s1 - s0) * f) for f in (0.25, 0.5, 0.75))
-        vf = (f"crop={W}:{H - 2 * bar}:0:{bar},scale=-2:{H},crop={W}:{H}," if bar > 16 else "") + f"fps={FPS}"
+        bar = bar if bar > 16 else 0
+        # the name card (bottom left, see render) would be cut in half by the tall crop: the captions say the name
+        low = max(bar, cut_bottom, 310 if (a, b) in named else 0)
+        vf = (f"crop={W}:{H - bar - low}:0:{bar},scale=-2:{H},crop={W}:{H}," if bar or low else "") + f"fps={FPS}"
         fades = ([f"afade=t=in:d=0.04"] if s0 == a else []) + ([f"afade=t=out:st={s1 - s0 - 0.06:.3f}:d=0.06"] if s1 == b else [])
         out = os.path.join(work, f"shot{k:03d}.mkv")
         _run([ff, "-v", "error", "-y", "-ss", f"{s0:.3f}", "-i", src, "-t", f"{s1 - s0:.3f}", "-vf", vf,
