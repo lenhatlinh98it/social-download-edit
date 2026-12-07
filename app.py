@@ -3004,6 +3004,25 @@ class Api:
         self._cast_write(self._cast_folder(title), proj)
         return {"ok": True, "piece": {k: v for k, v in new.items() if k != "seen"}, "thumb": thumb}
 
+    def cast_preview(self, title, index):
+        """The full picture or video of one piece of the plan, for the preview popup (a click on its thumbnail)."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            plan = self._cast_project(title)["plan"]
+            p = plan[int(index)]
+        except (OSError, ValueError, KeyError, IndexError):
+            return {"ok": False, "error": "No such piece."}
+        url = lambda f: self._media.url_for(f) if f and os.path.isfile(f) else ""  # noqa: E731
+        if p["kind"] == "thenNow":
+            return {"ok": True, "kind": "pair", "then": url(p.get("then")), "now": url(p.get("now")), "text": p.get("text", "")}
+        if not url(p.get("file")):
+            return {"ok": False, "error": "This piece has no picture yet."}
+        video = p["kind"] == "clip" or os.path.splitext(p["file"])[1].lower() in (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+        start = float(p.get("ss") or 0)
+        return {"ok": True, "kind": "video" if video else "image", "url": url(p["file"]), "start": start,
+                "end": start + p["t1"] - p["t0"], "text": p.get("text", "")}
+
     def cast_use_file(self, title, index, half=None):
         """The user's own picture or video for one piece (the My file button): for a piece no source had a matching
         picture for, or one they want to replace."""

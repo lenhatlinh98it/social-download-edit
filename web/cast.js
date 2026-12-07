@@ -186,7 +186,35 @@ async function caReplace(i, call) {
   caRender();
 }
 
+/* A click on a piece's thumbnail opens it full size: the photo, or the part of the clip the video uses (looped). */
+function caPrevClose() {
+  const v = $("#caPrevBody video");
+  if (v) v.pause();
+  $("#caPrevBody").innerHTML = "";
+  $("#caPrev").hidden = true;
+}
+
+async function caPreview(i) {
+  const res = await api.cast_preview(ca.pkg.title, i);
+  if (!res.ok) return toast("error", "Can't show this piece", res.error);
+  const img = (url, label) => `<div>${url ? `<img src="${esc(url)}" alt="">` : `<div class="ca-hole">No photo yet</div>`}${label ? `<b>${label}</b>` : ""}</div>`;
+  $("#caPrevBody").innerHTML = res.kind === "pair" ? img(res.then, "THEN") + img(res.now, "NOW")
+    : res.kind === "image" ? img(res.url) : `<div><video src="${esc(res.url)}" controls autoplay muted playsinline></video></div>`;
+  $("#caPrevText").textContent = res.text || "";
+  const v = $("#caPrevBody video");
+  if (v) {
+    v.addEventListener("loadedmetadata", () => { v.currentTime = res.start; }, { once: true });
+    v.addEventListener("timeupdate", () => { if (res.end > res.start && v.currentTime >= res.end) v.currentTime = res.start; });
+  }
+  $("#caPrev").hidden = false;
+}
+
+$("#caPrevClose").addEventListener("click", caPrevClose);
+$("#caPrev").addEventListener("click", (e) => { if (e.target.id === "caPrev") caPrevClose(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#caPrev").hidden) caPrevClose(); });
+
 $("#caGrid").addEventListener("click", (e) => {
+  if (e.target.matches(".ca-piece img") && ca.pkg) return caPreview(+e.target.closest(".ca-piece").dataset.i);
   const b = e.target.closest(".ca-change, .ca-file, .ca-google");
   if (!b || !ca.pkg) return;
   const i = +b.closest(".ca-piece").dataset.i;

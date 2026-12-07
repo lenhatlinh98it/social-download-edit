@@ -78,7 +78,12 @@ def load_package(text):
         shots.append([str(frm).strip(), name])
     if not shots:
         raise ValueError("The package has no \"shots\".")
-    return {"kind": "whatif", "title": str(pkg.get("title") or "WhatIf").strip(), "script": str(pkg["script"]).strip(),
+    chars = pkg.get("characters") or {}
+    if not isinstance(chars, dict) or not all(isinstance(v, dict) and re.fullmatch(r"[A-Za-z_]\w*", k)
+                                               for k, v in chars.items()):
+        raise ValueError("\"characters\" must map a name (letters, digits, _) to that character's look, "
+                         "e.g. {\"grandpa\": {\"name\": \"Grandpa Joe\", \"hairStyle\": \"bald\", \"beard\": \"full\"}}.")
+    return {"kind": "whatif", "characters": chars, "title": str(pkg.get("title") or "WhatIf").strip(), "script": str(pkg["script"]).strip(),
             "voice": str(pkg.get("voice") or "").strip(), "voiceStyle": str(pkg.get("voiceStyle") or "").strip(),
             "musicPrompt": str(pkg.get("musicPrompt") or "").strip(), "scenes": scenes, "shots": shots,
             "lang": pkg.get("lang") if pkg.get("lang") in ("en", "ja") else detect_lang(script)}
@@ -188,6 +193,8 @@ def _page(browser, pkg, errors):
                      f'xmlns="http://www.w3.org/2000/svg"></svg></body>')
     for js in ("cast.js", "kit.js"):
         page.add_script_tag(path=os.path.join(ASSETS, js))
+    # the story's own cast before its scenes: they may read LOOKS.<name> when they load
+    page.evaluate("c => Object.assign(LOOKS, c)", pkg.get("characters") or {})
     page.add_script_tag(content=pkg["scenes"])
     if errors:
         raise RuntimeError("The scenes' code has an error: " + errors[0][:300])
@@ -211,7 +218,8 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
         try:
             page = _page(browser, pkg, errors)
             page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": captions_on,
-                                                   "words": [[w[0], w[1]] for w in words], "lang": lang})
+                                                   "words": [[w[0], w[1]] for w in words], "lang": lang,
+                                                   "characters": pkg.get("characters") or {}})
             import editor   # the encoder this ffmpeg and this PC have (Quick Sync, NVENC, OpenH264...)
             label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
             log(f"Encoding with {label}")
@@ -265,7 +273,8 @@ def grid(chrome, pkg, dst, log=print):
         try:
             page = _page(browser, pkg, errors)
             page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": True,
-                                                   "words": [[w[0], w[1]] for w in words], "lang": lang})
+                                                   "words": [[w[0], w[1]] for w in words], "lang": lang,
+                                                   "characters": pkg.get("characters") or {}})
             for name, a, b in edl:
                 t = a + (b - a) * 0.6
                 page.evaluate("t => renderFrame(t)", t)
