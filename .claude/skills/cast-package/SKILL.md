@@ -40,7 +40,7 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    - `card: true` goes on the first visual of each actor's part, so the name card shows there.
    - `note`: what the picture must show, in words. The user checks the plan against it.
    - Mix the parts so viewers don't get bored: after the hook, don't write long runs of one kind. The app plays
-     film for about 30% of the time (never more than 40%), in clips of 3–5 s, at most 3 in a row. Other film parts
+     film for about 30% of the time (never more than 40%), in clips that follow the sentences (2.5–8 s), at most 3 in a row. Other film parts
      become stills of that scene. Photos can only come from photo visuals, so put a film or clip visual among every
      3 or so photo parts. The hook (before the first `card`, at most the first ~30 s) is all film, in clips of any length; the
      first picture after it is a still or photo. Keep the hook paragraph about 30 s.

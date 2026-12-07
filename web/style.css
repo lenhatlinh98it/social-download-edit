@@ -602,7 +602,7 @@ input[type="color"] { width: 34px; height: 30px; padding: 2px; border-radius: 8p
 #view-editor[data-mode="story"] .st-only { display: grid !important; }
 #view-editor[data-mode="stickman"] .sk-only { display: grid !important; }
 #view-editor[data-mode="s3d"] .s3-only { display: grid !important; }
-#view-editor[data-mode="cast"] .ca-only { display: grid !important; }
+#view-editor[data-mode="cast"] .ca-only, #view-editor[data-mode="film"] .ca-only { display: grid !important; }
 #view-editor:not([data-mode="edit"]) .edit-only { display: none !important; }
 .ed-modes { flex: none; }
 .ed-spacer { flex: 1; }
@@ -834,6 +834,9 @@ input[type="range"] { margin: 0; min-width: 0; }
 .ca-prev-body img, .ca-prev-body video { width: 100%; max-height: 70vh; object-fit: contain; background: #000; border-radius: 8px; display: block; }
 .ca-prev-body b { display: block; margin-top: 4px; font-size: 12px; letter-spacing: .08em; }
 .ca-prev-text { margin: 0; font-size: 13px; }
+.ca-prev-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ca-prev-edit label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.ca-prev-edit input { width: 80px; }
 .ca-piece .ca-meta { display: flex; gap: 6px; align-items: center; }
 .ca-piece .ca-kind { padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.08); }
 .ca-piece .ca-name { color: #ffd34d; }
