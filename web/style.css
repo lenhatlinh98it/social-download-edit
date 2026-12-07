@@ -827,7 +827,13 @@ input[type="range"] { margin: 0; min-width: 0; }
 .ca-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
 .ca-piece { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--stroke); border-radius: 10px;
   background: rgba(0,0,0,.12); font-size: 11.5px; }
-.ca-piece img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #000; display: block; }
+.ca-piece img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #000; display: block; cursor: zoom-in; }
+.ca-prev-card { width: min(1100px, 100%); }
+.ca-prev-body { display: flex; gap: 8px; }
+.ca-prev-body > div { flex: 1; min-width: 0; text-align: center; }
+.ca-prev-body img, .ca-prev-body video { width: 100%; max-height: 70vh; object-fit: contain; background: #000; border-radius: 8px; display: block; }
+.ca-prev-body b { display: block; margin-top: 4px; font-size: 12px; letter-spacing: .08em; }
+.ca-prev-text { margin: 0; font-size: 13px; }
 .ca-piece .ca-meta { display: flex; gap: 6px; align-items: center; }
 .ca-piece .ca-kind { padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.08); }
 .ca-piece .ca-name { color: #ffd34d; }

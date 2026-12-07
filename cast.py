@@ -64,6 +64,8 @@ CLIP_SHARE_MAX = 0.40  # ...and never more than this, even to break a long run o
 CLIP_LONGEST = 5.0  # after the hook a clip is 3-5 s; the hook's clips can be any length
 NEAR_YEARS = 3      # no photo of the exact moment: one of the actor this many years either side, marked for checking
 MAX_RUN = 3         # at most this many clips, or pictures, in a row (a picture of the film's scene breaks it up)
+HOOK_MAX = 30.0     # seconds: the hook ends at the first name card or the first visual starting after this
+MOVES = ("in", "right", "out", "left", "up", "down")  # how photos move, one after another
 
 
 class CastError(Exception):
@@ -925,11 +927,11 @@ class Planner:
         return dict(got, near=True, why=f"{name} is not in this scene") if got else None
 
     def pieces(self, words, log=lambda _m: None):
-        """The narration cut where each visual's words start. The hook (everything before the first actor's name
-        card) is film, in clips of any length; after it a stretch of film is cut into clips of 3-5 s, and a stretch of
-        photos into pictures of ~5.5 s."""
+        """The narration cut where each visual's words start. The hook (before the first actor's name card, at most
+        the first ~30 s) is film, in clips of any length; after it a stretch of film is cut into clips of 3-5 s, and a
+        stretch of photos into pictures of ~5.5 s."""
         edl, _end = whatif.cut_list({"shots": [(v["from"], i) for i, v in enumerate(self.pkg["visuals"])]}, words, log)
-        hook_end = next((t0 for i, t0, _t1 in edl if self.pkg["visuals"][i]["card"]), 30.0)
+        hook_end = next((t0 for i, t0, _t1 in edl if self.pkg["visuals"][i]["card"] or t0 >= HOOK_MAX), HOOK_MAX)
         out = []
         for i, t0, t1 in edl:
             v = self.pkg["visuals"][i]
@@ -1215,6 +1217,28 @@ def _run(cmd, cwd=None):
         raise CastError(r.stderr.strip()[-600:])
 
 
+def _upscale(ff, path, work):
+    """A photo smaller than the frame, made 4x bigger by Real-ESRGAN (bin\\realesrgan, from setup.ps1) so it is not
+    blurry on screen; kept in `work`. The photo itself when it is big enough, or the tool is missing or fails."""
+    exe = os.path.join(os.path.dirname(ff), "realesrgan", "realesrgan-ncnn-vulkan.exe")
+    img = imread(path)
+    # up to 1.5x, lanczos and unsharp in the render are enough (the tool takes ~10 s a photo on a laptop GPU)
+    if not os.path.isfile(exe) or img is None or min((W - 80) / img.shape[1], (H - 60) / img.shape[0]) <= 1.5:
+        return path
+    dst = os.path.join(work, "up_" + hashlib.sha1(f"{path}|{os.path.getmtime(path)}".encode()).hexdigest()[:16] + ".png")
+    if os.path.isfile(dst):
+        return dst
+    tmp = dst[:-4] + ".tmp.png"
+    for tile in ("128", "64"):  # big tiles lose the device on laptop GPUs (vkQueueSubmit failed): smaller ones then
+        r = subprocess.run([exe, "-i", path, "-o", tmp, "-n", "realesrgan-x4plus", "-s", "4", "-t", tile],
+                           capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL,
+                           cwd=os.path.dirname(exe), creationflags=editor.CREATE_NO_WINDOW)
+        if not r.returncode and "failed" not in (r.stderr or "") and imread(tmp) is not None:
+            os.replace(tmp, dst)
+            return dst
+    return path
+
+
 def _ts(t):
     return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
 
@@ -1233,8 +1257,13 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
         if cancel():
             raise CastError("Cancelled")
         d = p["t1"] - p["t0"]
-        key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"),
-                                       p.get("label")]).encode()).hexdigest()[:16]
+        photo = p["kind"] not in ("clip", "thenNow")
+        if photo:  # never the same move twice in a row
+            move = MOVES[n % len(MOVES)]
+            prev = MOVES[(n - 1) % len(MOVES)] if n and plan[n - 1]["kind"] not in ("clip", "thenNow") else None
+            move = MOVES[(n + 1) % len(MOVES)] if move == prev else move
+        key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"), p.get("label")]
+                                      + ([move, "sharp2"] if photo else [])).encode()).hexdigest()[:16]
         out = os.path.join(work, f"piece_{key}.mp4")
         parts.append(out)
         progress(n / len(plan))
@@ -1270,13 +1299,24 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
                   "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
         else:
             frames = int(d * FPS) + 1
+            # small photos are blown up a lot: sharpen them more (lanczos keeps the edges, unsharp brings detail back)
+            src = _upscale(ff, p["file"], work)
+            img = imread(src)
+            grow = min((W - 80) / img.shape[1], (H - 60) / img.shape[0]) if img is not None else 1.0
+            sharp = round(min(1.3, 0.5 + 0.4 * max(0.0, grow - 1)), 2)
+            t, z = f"on/{frames}", "1.12"
+            zx, zy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+            z, zx, zy = {"in": (f"1+0.12*{t}", zx, zy), "out": (f"1.12-0.12*{t}", zx, zy),
+                         "right": (z, f"(iw-iw/zoom)*{t}", zy), "left": (z, f"(iw-iw/zoom)*(1-{t})", zy),
+                         "down": (z, zx, f"(ih-ih/zoom)*{t}"), "up": (z, zx, f"(ih-ih/zoom)*(1-{t})")}[move]
             kb = (f"[0]format=rgb24,split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
                   f"gblur=sigma=30,colorchannelmixer=rr=.7:gg=.7:bb=.7[bg];"
-                  f"[b]scale={W - 80}:{H - 60}:force_original_aspect_ratio=decrease[ph];"
-                  f"[bg][ph]overlay=(W-w)/2:(H-h)/2,scale={2 * W}:{2 * H},"
-                  f"zoompan=z='1+0.10*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS}"
+                  f"[b]scale={W - 80}:{H - 60}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                  f"unsharp=5:5:{sharp}:5:5:0[ph];"
+                  f"[bg][ph]overlay=(W-w)/2:(H-h)/2,scale={2 * W}:{2 * H}:flags=lanczos,"
+                  f"zoompan=z='{z}':x='{zx}':y='{zy}':d={frames}:s={W}x{H}:fps={FPS}"
                   + name + f",format={pix}")
-            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", p["file"], "-filter_complex", kb, "-frames:v", str(frames),
+            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", src, "-filter_complex", kb, "-frames:v", str(frames),
                   "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
         os.replace(tmp, out)
     end = _end_card(ff, plan, work, enc, pix)

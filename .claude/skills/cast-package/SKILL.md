@@ -42,7 +42,8 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    - Mix the parts so viewers don't get bored: after the hook, don't write long runs of one kind. The app plays
      film for about 30% of the time (never more than 40%), in clips of 3–5 s, at most 3 in a row. Other film parts
      become stills of that scene. Photos can only come from photo visuals, so put a film or clip visual among every
-     3 or so photo parts. The hook (everything before the first `card`) is all film, in clips of any length.
+     3 or so photo parts. The hook (before the first `card`, at most the first ~30 s) is all film, in clips of any length; the
+     first picture after it is a still or photo. Keep the hook paragraph about 30 s.
    - **Check what photos exist first**, for every actor:
      `.venv\Scripts\python.exe -c "import app, cast; print(cast.photo_years('<name>', app.tmdb_key()))"`. It lists the
      years of their Commons photos and TMDB stills (0 = no date) and the undated TMDB portraits. Ask a photo part only

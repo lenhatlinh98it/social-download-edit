@@ -2,7 +2,7 @@
 #  1. Python 3.10-3.13 (installs Python 3.12 for the current user via winget if missing)
 #  2. .venv + pinned packages from requirements.txt
 #  3. Chromium for Playwright (Facebook / Douyin)
-#  4. Portable ffmpeg (LGPL build) into .\bin
+#  4. Portable ffmpeg (LGPL build) and Real-ESRGAN into .\bin
 #  5. Microsoft Edge WebView2 runtime (UI), if missing
 #  6. "Grabber" shortcut on the Desktop
 param([switch]$NoShortcut)
@@ -13,7 +13,8 @@ $Root = $PSScriptRoot
 Set-Location $Root
 
 $FfmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip'
-$WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+$EsrganUrl = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip'
+$WebView2Url ='https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 $WebView2Key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 
 function Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
@@ -95,6 +96,23 @@ try {
         }
         Remove-Item $zip, $unz -Recurse -Force
         Ok 'ffmpeg installed into .\bin'
+    }
+    # Real-ESRGAN: the Cast tab makes small photos bigger with it before the render, so they are not blurry
+    $esr = Join-Path $bin 'realesrgan'
+    if (Test-Path (Join-Path $esr 'realesrgan-ncnn-vulkan.exe')) {
+        Ok 'Real-ESRGAN already in .\bin\realesrgan'
+    } else {
+        Write-Host '    Downloading Real-ESRGAN (~45 MB)...'
+        $zip = Join-Path $env:TEMP 'grabber-esrgan.zip'
+        $unz = Join-Path $env:TEMP 'grabber-esrgan'
+        Invoke-WebRequest -Uri $EsrganUrl -OutFile $zip -UseBasicParsing
+        if (Test-Path $unz) { Remove-Item $unz -Recurse -Force }
+        Expand-Archive -Path $zip -DestinationPath $unz
+        New-Item -ItemType Directory -Force -Path (Join-Path $esr 'models') | Out-Null
+        Copy-Item (Join-Path $unz 'realesrgan-ncnn-vulkan.exe'), (Join-Path $unz 'vcomp140.dll') -Destination $esr -Force
+        Copy-Item (Join-Path $unz 'models\realesrgan-x4plus.*') -Destination (Join-Path $esr 'models') -Force
+        Remove-Item $zip, $unz -Recurse -Force
+        Ok 'Real-ESRGAN installed into .\bin\realesrgan'
     }
 
     # ---------- 5. WebView2 runtime ----------
