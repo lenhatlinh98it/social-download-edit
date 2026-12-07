@@ -1361,7 +1361,7 @@ def _end_card(ff, plan, work, enc, pix):
     if not src:
         return ""
     t = src.get("ss", 0) + (src["t1"] - src["t0"]) / 2 if src["kind"] == "clip" else 0
-    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, FPS, "end1"]).encode()).hexdigest()[:16]
+    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, FPS, "end2"]).encode()).hexdigest()[:16]
     out = os.path.join(work, f"endcard_{key}.mp4")
     if os.path.isfile(out) and os.path.getsize(out) > 1000:
         return out
@@ -1378,14 +1378,14 @@ def _end_card(ff, plan, work, enc, pix):
     txt = lambda fn, size, col, y, t0: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
                                         f"borderw={max(4, size // 14)}:bordercolor=black:x=(W-tw)/2:"
                                         f"y={y}+max(0\\,({t0}+0.45-t)*200):alpha='min(1\\,max(0\\,(t-{t0})/0.4))'")
-    vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=25,"
-          f"colorchannelmixer=rr=.45:gg=.45:bb=.45,scale={2 * W}:{2 * H},"
-          f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
-          f"{txt('end_thanks.txt', 110, 'white', 90, 0.3)},{txt('end_sub.txt', 150, '0xffe600', 215, 0.9)},"
+    still = os.path.join(work, f"endcard_{key}.png")
+    _run([ff, "-v", "error", "-y", "-i", bg, "-vf",
+          f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=25,"
+          "colorchannelmixer=rr=.45:gg=.45:bb=.45", "-frames:v", "1", still], cwd=work)
+    vf = (f"{txt('end_thanks.txt', 110, 'white', 90, 0.3)},{txt('end_sub.txt', 150, '0xffe600', 215, 0.9)},"
           f"{txt('end_more.txt', 50, 'white', 385, 1.4)},format={pix}")
     tmp = out + ".tmp.mp4"
-    _run([ff, "-v", "error", "-y", "-loop", "1", "-i", bg, "-vf", vf, "-frames:v", str(frames),
-          "-t", f"{END_CARD:.3f}"] + enc + [tmp], cwd=work)
+    _glide(ff, still, frames, lambda t: (1 + 0.06 * t, 0.5, 0.5), vf, enc, tmp, work)
     os.replace(tmp, out)
     return out
 
@@ -1434,6 +1434,42 @@ def _run(cmd, cwd=None):
         raise CastError(r.stderr.strip()[-600:])
 
 
+def _glide(ff, still, frames, path, vf, enc, dst, work):
+    """A still picture moving for `frames` frames: `path(t)` gives (zoom, x, y) for t from 0 to 1, x and y the
+    crop's place across the room the zoom leaves (0 left/top, 1 right/bottom). Each frame is cut out with sub-pixel
+    precision and sent to ffmpeg (`vf` after it): ffmpeg's zoompan rounds the crop to whole pixels, so a slow zoom
+    stood still every other frame and jumped on the next."""
+    import cv2
+    import numpy as np
+    img = imread(still)
+    if img is None:
+        raise CastError(f"Can't read {still}")
+    if img.shape[:2] != (H, W):
+        img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA if img.shape[1] > W else cv2.INTER_CUBIC)
+    proc = subprocess.Popen([ff, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
+                             "-r", str(FPS), "-i", "-", "-vf", vf, "-frames:v", str(frames)] + enc + [dst],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=work,
+                            creationflags=editor.CREATE_NO_WINDOW)
+    try:
+        for i in range(frames):
+            z, fx, fy = path(i / max(1, frames - 1))
+            x0, y0 = (W - W / z) * fx, (H - H / z) * fy
+            m = np.float32([[z, 0, -x0 * z], [0, z, -y0 * z]])
+            proc.stdin.write(cv2.warpAffine(img, m, (W, H), flags=cv2.INTER_CUBIC,
+                                            borderMode=cv2.BORDER_REFLECT).tobytes())
+    except OSError:
+        pass  # ffmpeg stopped: its error is read below
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        err = proc.stderr.read().decode("utf-8", "replace")
+        proc.wait()
+    if proc.returncode:
+        raise CastError(err.strip()[-600:])
+
+
 def _upscale(ff, path, work):
     """A photo smaller than the frame, made 4x bigger by Real-ESRGAN (bin\\realesrgan, from setup.ps1) so it is not
     blurry on screen; kept in `work`. The photo itself when it is big enough, or the tool is missing or fails."""
@@ -1480,7 +1516,7 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             prev = MOVES[(n - 1) % len(MOVES)] if n and plan[n - 1]["kind"] not in ("clip", "thenNow") else None
             move = MOVES[(n + 1) % len(MOVES)] if move == prev else move
         key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"), p.get("label")]
-                                      + ([move, "sharp2"] if photo else []) + [FPS]).encode()).hexdigest()[:16]
+                                      + ([move, "sharp2"] if photo else []) + [FPS, "glide1"]).encode()).hexdigest()[:16]
         out = os.path.join(work, f"piece_{key}.mp4")
         parts.append(out)
         progress(n / len(plan))
@@ -1509,11 +1545,9 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             lab = lambda fn, cx, col, t0: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize=120:fontcolor={col}:"  # noqa: E731
                                            f"borderw=9:bordercolor=black:x={cx}-tw/2:"
                                            f"y=H-200+max(0\\,({t0}+0.45-t)*260):alpha='min(1\\,max(0\\,(t-{t0})/0.35))'")
-            vf = (f"scale={2 * W}:{2 * H},zoompan=z='1+0.04*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                  f":d={frames}:s={W}x{H}:fps={FPS},{lab(f'then_{key}.txt', W // 4, 'white', 0.3)},"
+            vf = (f"{lab(f'then_{key}.txt', W // 4, 'white', 0.3)},"
                   f"{lab(f'now_{key}.txt', 3 * W // 4, '0xffe600', 0.8)},format={pix}")
-            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", p["file"], "-vf", vf, "-frames:v", str(frames),
-                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+            _glide(ff, p["file"], frames, lambda t: (1 + 0.04 * t, 0.5, 0.5), vf, enc, tmp, work)
         else:
             frames = int(d * FPS) + 1
             # small photos are blown up a lot: sharpen them more (lanczos keeps the edges, unsharp brings detail back)
@@ -1521,20 +1555,17 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             img = imread(src)
             grow = min((W - 80) / img.shape[1], (H - 60) / img.shape[0]) if img is not None else 1.0
             sharp = round(min(1.3, 0.5 + 0.4 * max(0.0, grow - 1)), 2)
-            t, z = f"on/{frames}", "1.12"
-            zx, zy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
-            z, zx, zy = {"in": (f"1+0.12*{t}", zx, zy), "out": (f"1.12-0.12*{t}", zx, zy),
-                         "right": (z, f"(iw-iw/zoom)*{t}", zy), "left": (z, f"(iw-iw/zoom)*(1-{t})", zy),
-                         "down": (z, zx, f"(ih-ih/zoom)*{t}"), "up": (z, zx, f"(ih-ih/zoom)*(1-{t})")}[move]
+            glide = {"in": lambda t: (1 + 0.12 * t, 0.5, 0.5), "out": lambda t: (1.12 - 0.12 * t, 0.5, 0.5),
+                     "right": lambda t: (1.12, t, 0.5), "left": lambda t: (1.12, 1 - t, 0.5),
+                     "down": lambda t: (1.12, 0.5, t), "up": lambda t: (1.12, 0.5, 1 - t)}[move]
+            still = os.path.join(work, f"still_{key}.png")
             kb = (f"[0]format=rgb24,split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
                   f"gblur=sigma=30,colorchannelmixer=rr=.7:gg=.7:bb=.7[bg];"
                   f"[b]scale={W - 80}:{H - 60}:force_original_aspect_ratio=decrease:flags=lanczos,"
                   f"unsharp=5:5:{sharp}:5:5:0[ph];"
-                  f"[bg][ph]overlay=(W-w)/2:(H-h)/2,scale={2 * W}:{2 * H}:flags=lanczos,"
-                  f"zoompan=z='{z}':x='{zx}':y='{zy}':d={frames}:s={W}x{H}:fps={FPS}"
-                  + name + f",format={pix}")
-            _run([ff, "-v", "error", "-y", "-loop", "1", "-i", src, "-filter_complex", kb, "-frames:v", str(frames),
-                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+                  f"[bg][ph]overlay=(W-w)/2:(H-h)/2")
+            _run([ff, "-v", "error", "-y", "-i", src, "-filter_complex", kb, "-frames:v", "1", still], cwd=work)
+            _glide(ff, still, frames, glide, name.lstrip(",") + ("," if name else "") + f"format={pix}", enc, tmp, work)
         os.replace(tmp, out)
     end = _end_card(ff, plan, work, enc, pix)
     if end:
