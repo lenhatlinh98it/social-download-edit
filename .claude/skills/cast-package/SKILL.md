@@ -67,7 +67,8 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    **Thumbnail (one person).** When the video is about one person (the cast list has one name), give
    `thumbnail`: `{"then": "<line>", "now": "<line>"}`, two narration lines copied word for word, whose pictures are
    the THEN and NOW of the thumbnail (e.g. the mugshot and the newest role). The thumbnail shows only that person, and
-   its text is the title split at ":" (e.g. "ROBERT DOWNEY JR." / "FROM IRON MAN TO DOCTOR DOOM"). With several
+   its text is the title split at ":", or `"text"` in `thumbnail` when the thumbnail needs a punchier line
+   (e.g. "Robert Downey Jr.: From Prison to Doctor Doom"). With several
    actors, leave it out: the thumbnail uses the then & now ending and "FILM (YEAR) / CAST - THEN AND NOW".
 5. **Check.** Load the package before sending it:
    `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
