@@ -6,8 +6,10 @@ on its words in the narration). The app voices the narration, times the words wi
 headless Chrome and encodes the video with the voice and music. See assets/whatif/README.md for the format.
 
     python whatif.py pack <folder> <package.json>      folder: meta.json, scenes.js
-    python whatif.py check <package.json> <grid.jpg>   one frame per shot, the narration timed at 0.33 s/word
+    python whatif.py check <package.json> <grid.jpg> [plates folder]   one frame per shot, 0.33 s/word
+    python whatif.py plates <package.json> <plates folder>  draw the package's 3D sets in Flow (Chrome Portable)
 """
+import base64
 import difflib
 import json
 import os
@@ -83,7 +85,11 @@ def load_package(text):
                                                for k, v in chars.items()):
         raise ValueError("\"characters\" must map a name (letters, digits, _) to that character's look, "
                          "e.g. {\"grandpa\": {\"name\": \"Grandpa Joe\", \"hairStyle\": \"bald\", \"beard\": \"full\"}}.")
-    return {"kind": "whatif", "characters": chars, "title": str(pkg.get("title") or "WhatIf").strip(), "script": str(pkg["script"]).strip(),
+    plates = pkg.get("plates") or {}
+    if not isinstance(plates, dict) or not all(re.fullmatch(r"[A-Za-z_]\w*", k) and isinstance(v, str) and v.strip()
+                                                for k, v in plates.items()):
+        raise ValueError("\"plates\" must map a set name (letters, digits, _) to the Flow prompt that draws it.")
+    return {"kind": "whatif", "characters": chars, "plates": {k: v.strip() for k, v in plates.items()}, "title": str(pkg.get("title") or "WhatIf").strip(), "script": str(pkg["script"]).strip(),
             "voice": str(pkg.get("voice") or "").strip(), "voiceStyle": str(pkg.get("voiceStyle") or "").strip(),
             "musicPrompt": str(pkg.get("musicPrompt") or "").strip(), "scenes": scenes, "shots": shots,
             "lang": pkg.get("lang") if pkg.get("lang") in ("en", "ja") else detect_lang(script)}
@@ -97,6 +103,80 @@ def pack(folder):
         pkg["scenes"] = f.read()
     pkg.pop("cards", None)
     return load_package(json.dumps(pkg))
+
+
+# ---------- 3D sets (plates) ----------
+PLATE_STYLE = ("Stylized 3D animated game render, like a polished indie video game cutscene: soft global illumination, "
+               "rich saturated colours, clean simple shapes with real textures, gentle depth of field, cinematic wide "
+               "framing, vertical 9:16. Empty set: no people, no characters, no animals, no text, no letters, no logos. "
+               "Keep the lower middle of the picture as open ground or floor where characters can stand.")
+
+
+def plate_prompt(prompt):
+    return f"{prompt.strip().rstrip('.')}. {PLATE_STYLE}"
+
+
+def plate_path(folder, name):
+    return os.path.join(folder, name + ".png")
+
+
+def plates_missing(pkg, folder):
+    """[(prompt, dst)] of the package's sets not drawn yet, or drawn from another prompt (plates.json keeps them)."""
+    try:
+        with open(os.path.join(folder, "plates.json"), encoding="utf-8") as f:
+            done = json.load(f)
+    except (OSError, ValueError):
+        done = {}
+    return [(plate_prompt(pr), plate_path(folder, k)) for k, pr in (pkg.get("plates") or {}).items()
+            if done.get(k) != pr or not os.path.isfile(plate_path(folder, k))]
+
+
+def plates_saved(pkg, folder):
+    """Remember which prompt drew each picture that is there now."""
+    try:
+        with open(os.path.join(folder, "plates.json"), encoding="utf-8") as f:
+            done = json.load(f)
+    except (OSError, ValueError):
+        done = {}
+    for k, pr in (pkg.get("plates") or {}).items():
+        if os.path.isfile(plate_path(folder, k)):
+            done[k] = pr
+    with open(os.path.join(folder, "plates.json"), "w", encoding="utf-8") as f:
+        json.dump(done, f, ensure_ascii=False, indent=1)
+
+
+def draw_plates(session, pkg, folder, log=lambda _m: None):
+    """Flow draws the sets that are missing (one more try for those that fail). Returns the names still missing."""
+    os.makedirs(folder, exist_ok=True)
+    jobs = plates_missing(pkg, folder)
+    if jobs:
+        log(f"Flow: drawing {len(jobs)} 3D set(s)")
+        _, failed = session.flow_pictures(jobs, refs=[], ratio="9:16")
+        if failed:
+            session.flow_pictures(failed, refs=[], ratio="9:16")
+    plates_saved(pkg, folder)
+    return [os.path.basename(d)[:-4] for _, d in plates_missing(pkg, folder)]
+
+
+def plate_urls(pkg, folder):
+    """{name: data URL} of the sets drawn so far (the drawing page loads nothing from the network)."""
+    out = {}
+    for k in (pkg.get("plates") or {}):
+        path = plate_path(folder or "", k)
+        if folder and os.path.isfile(path):
+            # Flow's pictures are 1536x2752 PNGs of 5-7 MB: a JPEG a little bigger than the frame (the camera zooms in)
+            # keeps the page small
+            import cv2
+            import numpy as np
+            img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            if img.shape[1] > 1400:
+                img = cv2.resize(img, (1400, round(img.shape[0] * 1400 / img.shape[1])), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if ok:
+                out[k] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+    return out
 
 
 # ---------- timing ----------
@@ -189,7 +269,8 @@ def _page(browser, pkg, errors):
     page.route("**/*", lambda route: route.abort())
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_content(f'<head><meta http-equiv="Content-Security-Policy" content="{CSP}"></head>'
-                     f'<body style="margin:0;background:#000"><svg id="fg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+                     f'<body style="margin:0;background:#000"><svg id="plates" width="0" height="0" style="position:absolute">'
+                     f'</svg><svg id="fg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
                      f'xmlns="http://www.w3.org/2000/svg"></svg></body>')
     for js in ("cast.js", "kit.js"):
         page.add_script_tag(path=os.path.join(ASSETS, js))
@@ -203,7 +284,7 @@ def _page(browser, pkg, errors):
 
 # ---------- the video ----------
 def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16, work=None, captions_on=True,
-           on_progress=lambda _v: None, should_cancel=lambda: False, log=lambda _m: None, lang="en"):
+           on_progress=lambda _v: None, should_cancel=lambda: False, log=lambda _m: None, lang="en", plates=None):
     """Draw the whole video and encode it with the voice (and music). `words`: the narration's timed words (spelled
     as the script). Returns the duration."""
     from playwright.sync_api import sync_playwright
@@ -219,7 +300,7 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
             page = _page(browser, pkg, errors)
             page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": captions_on,
                                                    "words": [[w[0], w[1]] for w in words], "lang": lang,
-                                                   "characters": pkg.get("characters") or {}})
+                                                   "characters": pkg.get("characters") or {}, "plates": plate_urls(pkg, plates)})
             import editor   # the encoder this ffmpeg and this PC have (Quick Sync, NVENC, OpenH264...)
             label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
             log(f"Encoding with {label}")
@@ -258,7 +339,7 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
     return dur
 
 
-def grid(chrome, pkg, dst, log=print):
+def grid(chrome, pkg, dst, log=print, plates=None):
     """One frame per shot (60% into it), with the narration timed at 0.33 s a word: a quick look before rendering."""
     import cv2
     import numpy as np
@@ -274,7 +355,7 @@ def grid(chrome, pkg, dst, log=print):
             page = _page(browser, pkg, errors)
             page.evaluate("o => whatifSetup(o)", {"edl": edl, "caps": captions(words, lang), "captions": True,
                                                    "words": [[w[0], w[1]] for w in words], "lang": lang,
-                                                   "characters": pkg.get("characters") or {}})
+                                                   "characters": pkg.get("characters") or {}, "plates": plate_urls(pkg, plates)})
             for name, a, b in edl:
                 t = a + (b - a) * 0.6
                 page.evaluate("t => renderFrame(t)", t)
@@ -306,4 +387,15 @@ if __name__ == "__main__":
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import app  # noqa: E402 - the Chrome Portable folder from the app's settings
         root = app.load_settings().get("ttChromeRoot") or ""
-        print(grid(chrome_exe(root), p, sys.argv[3]))
+        print(grid(chrome_exe(root), p, sys.argv[3], plates=sys.argv[4] if len(sys.argv) > 4 else None))
+    elif sys.argv[1] == "plates":
+        with open(sys.argv[2], encoding="utf-8") as f:
+            p = load_package(f.read())
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import app  # noqa: E402
+        import labs  # noqa: E402
+        s = app.load_settings()
+        prof = (s.get("s3d") or {}).get("profile") or ""
+        with labs.Session(s.get("ttChromeRoot") or "", prof, os.path.join(sys.argv[3], "_shots"), print, lambda: False) as sess:
+            left = draw_plates(sess, p, sys.argv[3], print)
+        print("missing: " + ", ".join(left) if left else "all sets drawn")

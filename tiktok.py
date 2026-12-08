@@ -89,8 +89,46 @@ def _open_window(root, profile_dir, url):
                      creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True)
 
 
+def _chrome_pids(chrome):
+    """Process ids of this Chrome Portable (not the user's own Google Chrome, which runs from another chrome.exe)."""
+    path = chrome.replace("'", "''")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                        f"Where-Object {{ $_.ExecutablePath -eq '{path}' }}).ProcessId"],
+                       capture_output=True, text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    return [int(x) for x in r.stdout.split() if x.isdigit()]
+
+
+def close_chrome(root):
+    """Close every window of this Chrome Portable: asked politely first (Chrome saves its tabs), then forced."""
+    chrome, _ = chrome_paths(root)
+    for force in (False, True):
+        pids = _chrome_pids(chrome)
+        if not pids:
+            return
+        subprocess.run(["taskkill"] + (["/F"] if force else []) + [x for pid in pids for x in ("/PID", str(pid))],
+                       capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+        for _ in range(20):
+            if not _chrome_pids(chrome):
+                break
+            time.sleep(0.5)
+    time.sleep(1)  # Chrome lets go of its profile folder a moment after the last process ends
+
+
 def _open_profile_page(p, root, profile_dir):
-    """Open a window of the profile and return (browser, page) connected over CDP."""
+    """Open a window of the profile and return (browser, page) connected over CDP. When the Chrome Portable that is
+    already open cannot be used (opened by hand, without the debugging port, or not answering), it is closed and
+    started again."""
+    if not _cdp_up() and _chrome_pids(chrome_paths(root)[0]):  # opened by hand, without the debugging port
+        close_chrome(root)
+    try:
+        return _attach_profile_page(p, root, profile_dir)
+    except (ChromeBusy, PostError):
+        close_chrome(root)
+    return _attach_profile_page(p, root, profile_dir)
+
+
+def _attach_profile_page(p, root, profile_dir):
     token = uuid.uuid4().hex[:12]
     was_up = _cdp_up()
     _open_window(root, profile_dir, f"{IP_URL}?grabber={token}")
@@ -116,7 +154,13 @@ def _open_profile_page(p, root, profile_dir):
         raise ChromeBusy("Chrome Portable is not answering. Close every Chrome Portable window (in Task Manager "
                          "too) and try again — Grabber will reopen it.")
     browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}", timeout=60000)
-    page = next((pg for ctx in browser.contexts for pg in ctx.pages if token in pg.url), None)
+    page = None
+    for _ in range(20):  # the new window can take a moment to show up in the connection
+        page = next((pg for ctx in browser.contexts for pg in ctx.pages if token in pg.url), None)
+        if page:
+            break
+        other = next((pg for ctx in browser.contexts for pg in ctx.pages), None)
+        other.wait_for_timeout(500) if other else time.sleep(0.5)  # waiting through Playwright lets new pages arrive
     if not page:
         browser.close()
         raise PostError("Could not attach to the Chrome window of this profile.")

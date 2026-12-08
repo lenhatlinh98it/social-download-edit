@@ -596,12 +596,13 @@ input[type="color"] { width: 34px; height: 30px; padding: 2px; border-radius: 8p
 .music-box:not(.on) .music-head .icon-btn, .music-box:not(.on) .music-ctl, .music-box.on > .btn { display: none; }
 
 /* editor modes: Edit / Batch / Merge */
-.batch-only, .merge-only, .sc-only, .st-only, .sk-only, .s3-only, .ca-only { display: none !important; }
+.batch-only, .merge-only, .sc-only, .st-only, .sk-only, .s3-only, .t3-only, .ca-only { display: none !important; }
 #view-editor[data-mode="batch"] .batch-only, #view-editor[data-mode="merge"] .merge-only,
 #view-editor[data-mode="smartcut"] .sc-only { display: grid !important; }
 #view-editor[data-mode="story"] .st-only { display: grid !important; }
 #view-editor[data-mode="stickman"] .sk-only { display: grid !important; }
 #view-editor[data-mode="s3d"] .s3-only { display: grid !important; }
+#view-editor[data-mode="t3d"] .t3-only { display: grid !important; }
 #view-editor[data-mode="cast"] .ca-only, #view-editor[data-mode="film"] .ca-only { display: grid !important; }
 #view-editor:not([data-mode="edit"]) .edit-only { display: none !important; }
 .ed-modes { flex: none; }
@@ -821,6 +822,7 @@ input[type="range"] { margin: 0; min-width: 0; }
 .st-scene .fidx { padding-top: 6px; }
 .sk-only [hidden] { display: none !important; }
 .s3-only [hidden] { display: none !important; }
+.t3-only [hidden] { display: none !important; }
 .ca-only [hidden] { display: none !important; }
 .ca-cast { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .ca-cast span { padding: 3px 9px; border: 1px solid var(--stroke); border-radius: 999px; background: rgba(0,0,0,.12); }

@@ -49,8 +49,9 @@ try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome p
     import stock
     import story
     import cast
+    import toon3d
 except ImportError:
-    labs = whatif = stickman = stock = story = cast = None
+    labs = whatif = stickman = stock = story = cast = toon3d = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -89,12 +90,12 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
-                "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d",
+                "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d", "_t3d_render_task": "3d",
                 "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast",
                 "_cast_short_task": "cast"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
-                "_stick_character_task", "_s3d_render_task", "_cast_prepare_task", "_cast_thumbnail_task"}
+                "_stick_character_task", "_s3d_render_task", "_t3d_render_task", "_cast_prepare_task", "_cast_thumbnail_task"}
 CAST_TTS_TABS = 3  # AI Studio tabs reading a Cast narration at the same time
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
@@ -2764,6 +2765,143 @@ class Api:
         elif opts["music"] == "flow":
             music = os.path.join(folder, "music.wav")
         need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
+        plates = os.path.join(folder, "plates")
+        need_plates = bool(whatif.plates_missing(pkg, plates))
+        if need_voice or need_music or need_plates:
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                if need_voice:
+                    chunks = story.narration_chunks([{"text": t} for t in story._sentences(script)])
+                    parts = []
+                    for k, text in enumerate(chunks):
+                        progress(f"Narrating in AI Studio ({k + 1}/{len(chunks)})…", 0.02 + 0.2 * k / len(chunks))
+                        parts.append(s.tts(text, os.path.join(folder, f"voice_part{k + 1}.wav"), opts["voice"], opts["voiceStyle"]))
+                    story.join_audio(ffmpeg, parts, voice)
+                    for part in parts:
+                        os.remove(part)
+                if need_music:
+                    progress("Making the background music in Flow Music…", 0.25)
+                    s.music(opts["musicPrompt"], music)
+                if need_plates:
+                    progress("Drawing the 3D sets in Flow…", 0.27)
+                    left = whatif.draw_plates(s, pkg, plates, log)
+                    if left:
+                        raise RuntimeError("Flow could not draw these 3D sets: " + ", ".join(left) + ". Render again to retry.")
+        pkg = dict(pkg, script=script)
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
+                       "musicPrompt": opts["musicPrompt"], "package": pkg}, f, ensure_ascii=False, indent=1)
+        progress("Timing the shots on the narration…", 0.3)
+        _, words = self._stick_words(voice, log, opts["lang"])
+        words = whatif.spell_words(words, script, opts["lang"])
+        dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
+        root, _ = self._story_profile(opts)
+        duration = whatif.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
+                                 work=os.path.join(folder, "_work"), captions_on=opts["captions"],
+                                 on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v),
+                                 should_cancel=cancel, log=log, lang=opts["lang"], plates=plates)
+        self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
+        self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- 3D: Toon3D videos, flat cartoon people in a 3D toon world (toon3d.py) ----------
+    T3D_DEFAULTS = {"profile": "", "voice": "Mako", "voiceStyle": "Fast, tense investigative storyteller for a YouTube "
+                    "Short: punchy, curious, short pauses only, keeps the momentum, never slow.",
+                    "music": "none", "musicPrompt": "Instrumental only, no vocals. Tense, mysterious background music for "
+                    "an animated documentary short, building toward a reveal. Clean mix.",
+                    "musicFile": "", "captions": True, "lang": "en"}
+
+    def _t3d_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "3D")
+
+    def t3d_state(self):
+        if not toon3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.T3D_DEFAULTS, **(s.get("t3d") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root)}
+
+    def t3d_save(self, opts):
+        save_setting("t3d", {**self.T3D_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.T3D_DEFAULTS}})
+        return {"ok": True}
+
+    def t3d_package(self, text):
+        """A 3D script package pasted or opened in the 3D tab (made by Claude: the narration and the story's page)."""
+        if not toon3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            pkg = toon3d.load_package(text)
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        self._t3d_pkg = pkg   # the page code (over a megabyte) stays here; the tab gets the rest
+        return {"ok": True, "package": {k: v for k, v in pkg.items() if k != "code"}}
+
+    def t3d_open_package(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("3D script package (*.json)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            with open(picked[0], encoding="utf-8-sig") as f:
+                return self.t3d_package(f.read())
+        except OSError as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def t3d_render(self, title, script, opts):
+        if not toon3d:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.T3D_DEFAULTS, **(opts or {})}
+        if opts["lang"] not in ("en", "ja"):
+            opts["lang"] = "en"
+        self.t3d_save(opts)
+        pkg = getattr(self, "_t3d_pkg", None)
+        if not pkg:
+            return {"ok": False, "error": "Paste or open a 3D script package first."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick another music option."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._t3d_render_task, (title or "").strip() or "3D", script.strip(), pkg, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _t3d_render_task(self, title, script, pkg, opts):
+        """AI Studio reads the script (Flow Music makes the music), Whisper times the words, the story's page times
+        its shots on them and the headless Chrome draws every frame on the GPU."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+
+        def progress(text, value=None):
+            self._emit("t3Progress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "3d", message)
+            self._emit("t3Log", message=message)
+        ffmpeg, _ffprobe = self._tools()
+        folder = os.path.join(self._t3d_root(), safe_name(title, fallback="3D", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        pj = os.path.join(folder, "project.json")
+        try:
+            with open(pj, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        voice = os.path.join(folder, "voice.wav")
+        need_voice = (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
+                      or old.get("voiceStyle") != opts["voiceStyle"])
+        music = None
+        if opts["music"] == "file":
+            music = os.path.join(folder, "music" + os.path.splitext(opts["musicFile"])[1].lower())
+            shutil.copyfile(opts["musicFile"], music)
+        elif opts["music"] == "flow":
+            music = os.path.join(folder, "music.wav")
+        need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
         if need_voice or need_music:
             root, profile = self._story_profile(opts)
             with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
@@ -2779,22 +2917,21 @@ class Api:
                 if need_music:
                     progress("Making the background music in Flow Music…", 0.25)
                     s.music(opts["musicPrompt"], music)
-        pkg = dict(pkg, script=script)
         with open(pj, "w", encoding="utf-8") as f:
             json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
-                       "musicPrompt": opts["musicPrompt"], "package": pkg}, f, ensure_ascii=False, indent=1)
+                       "musicPrompt": opts["musicPrompt"]}, f, ensure_ascii=False, indent=1)
         progress("Timing the shots on the narration…", 0.3)
         _, words = self._stick_words(voice, log, opts["lang"])
         words = whatif.spell_words(words, script, opts["lang"])
-        dst = editor.unique_output(folder, safe_name(title, fallback="2D-3D", limit=100))
+        dst = editor.unique_output(folder, safe_name(title, fallback="3D", limit=100))
         root, _ = self._story_profile(opts)
-        duration = whatif.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
+        duration = toon3d.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
                                  work=os.path.join(folder, "_work"), captions_on=opts["captions"],
                                  on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v),
                                  should_cancel=cancel, log=log, lang=opts["lang"])
-        self._log("success", "2d3d", f"{title}: {duration:.0f} s video made", dst)
-        self._notify("2D-3D video finished", f"{title} ({duration:.0f} s)")
-        self._emit("s3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+        self._log("success", "3d", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("3D video finished", f"{title} ({duration:.0f} s)")
+        self._emit("t3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
 
     # ---------- Cast: classic film cast "then and now" videos (cast.py) ----------
     CAST_DEFAULTS = {"profile": "", "voice": "Riko", "voiceStyle": "Confident documentary narrator for a classic-Hollywood "
@@ -2959,6 +3096,8 @@ class Api:
         plan = planner.plan(planner.pieces(words, log), progress, cancel)
         progress("Making the preview pictures…", 0.96)
         thumbs = [planner.thumb(p) for p in plan]
+        sheets = cast.review_sheets(plan, folder)
+        log(f"Review sheets: {os.path.dirname(sheets[0])} ({len(sheets)} pictures)" if sheets else "No review sheets")
         self._cast_planner = (pkg["title"], planner)
         self._cast_write(folder, {"title": pkg["title"], "script": script, "voice": opts["voice"],
                                   "voiceStyle": opts["voiceStyle"], "package": pkg, "words": [list(w) for w in words],
@@ -3115,17 +3254,22 @@ class Api:
 
     def _cast_render_task(self, title, opts):
         self._edit_cancel.clear()
-        progress, _ = self._cast_logger()
+        progress, log = self._cast_logger()
         ffmpeg, _ = self._tools()
         folder = self._cast_folder(title)
         proj = self._cast_project(title)
         dst = editor.unique_output(folder, safe_name(title, fallback="Cast", limit=100))
         duration = cast.render(ffmpeg, proj["plan"], proj["words"], os.path.join(folder, "voice.wav"), dst,
                                os.path.join(folder, "_work"), opts["captions"],
-                               lambda v: progress("Putting the video together…", v), self._edit_cancel.is_set)
+                               lambda v: progress("Putting the video together…", v), self._edit_cancel.is_set,
+                               eyes=self._cast_eyes())
         proj = self._cast_project(title)  # the Short is cut from this video
         proj["video"] = dst
         self._cast_write(folder, proj)
+        progress("Checking the video for black gaps…", 1)
+        for n, at, length in cast.black_spots(ffmpeg, dst, proj["plan"]):
+            log(f"Piece {n} goes black for {length:.1f} s at {int(at // 60)}:{int(at % 60):02d}: pick another picture "
+                "for it (Change) and render again")
         self._log("success", "cast", f"{title}: {duration / 60:.1f} min video made", dst)
         self._notify("Cast video finished", f"{title} ({duration / 60:.1f} min)")
         self._emit("caDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)

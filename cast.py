@@ -65,6 +65,7 @@ FILM_SHARE = (0.65, 0.70)  # the same two for a film analysis video (kind "film"
 CLIP_LONGEST = 8.0  # after the hook a clip follows the voice: a sentence (or a few short ones) up to this long, cut
 CLIP_SHORTEST = 2.5  # at sentence ends, never shorter than this; the hook's clips can be any length
 NEAR_YEARS = 3      # no photo of the exact moment: one of the actor this many years either side, marked for checking
+SOURCE_SOFT_MAX = 5  # an upload used this many times is picked only when no less-used one fits
 MAX_RUN = 3         # at most this many clips, or pictures, in a row (a picture of the film's scene breaks it up)
 HOOK_MAX = 30.0     # seconds: the hook ends at the first name card or the first visual starting after this
 MOVES = ("in", "right", "out", "left", "up", "down")  # how photos move, one after another
@@ -598,6 +599,12 @@ class Eyes:
     def text_share(self, img):
         return self.text_info(img)[0]
 
+    def text_boxes(self, img):
+        """Every line of text in the picture, as corner points in the picture's own pixels."""
+        h, w = img.shape[:2]
+        boxes, _ = self.text.detect(self.cv2.resize(img, (736, 736)))
+        return [b.reshape(-1, 2) * (w / 736, h / 736) for b in boxes]
+
     def text_info(self, img):
         """(share of the frame covered by text, whether text sits in a corner: a channel's logo or watermark)."""
         boxes, _ = self.text.detect(self.cv2.resize(img, (736, 736)))
@@ -748,6 +755,50 @@ def thumb(p, w=320):
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
 
 
+def review_sheets(plan, folder, per_sheet=20):
+    """Contact sheets of the plan to check it in one look: for each piece its number, its words and what it shows
+    (a clip's start, middle and end; a still or photo). Written to <folder>\\review\\sheet-NN.jpg; returns the paths."""
+    import cv2
+    import numpy as np
+    out_dir = os.path.join(folder, "review")
+    os.makedirs(out_dir, exist_ok=True)
+    for f in os.listdir(out_dir):
+        if f.startswith("sheet-") and f.endswith(".jpg"):
+            os.remove(os.path.join(out_dir, f))
+    w, h, text_w = 240, 135, 520
+    rows = []
+    for n, p in enumerate(plan, 1):
+        d = p["t1"] - p["t0"]
+        if p["kind"] == "clip" and p.get("file"):
+            imgs = [frame_at(p["file"], p.get("ss", 0) + t) for t in (0.2, d / 2, d - 0.2)]
+        else:
+            imgs = [imread(p["file"]) if p.get("file") else None]
+        row = np.zeros((h + 22, w * 3 + text_w, 3), np.uint8)
+        for k, img in enumerate(imgs):
+            if img is not None:
+                row[22:, k * w:(k + 1) * w] = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+        src = os.path.splitext(os.path.basename(p.get("clip") or p.get("file") or ""))[0]
+        head = f"{n}  {p['kind']}  {src[:16]}  {p.get('ss', '') if p['kind'] in ('clip', 'still') else ''}"
+        flag = p.get("why") or ("check" if p.get("near") else "") or ("NO PICTURE" if p["kind"] == "missing" else "")
+        cv2.putText(row, head, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+        if flag:
+            cv2.putText(row, flag[:60], (w * 3 + 8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 140, 255), 1, cv2.LINE_AA)
+        line, y = "", 44
+        for word in p["text"].encode("ascii", "replace").decode().split():
+            if len(line) + len(word) > 56:
+                cv2.putText(row, line, (w * 3 + 8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                line, y = "", y + 20
+            line += word + " "
+        cv2.putText(row, line, (w * 3 + 8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        rows.append(row)
+    paths = []
+    for i in range(0, len(rows), per_sheet):
+        path = os.path.join(out_dir, f"sheet-{i // per_sheet + 1:02d}.jpg")
+        cv2.imencode(".jpg", np.vstack(rows[i:i + per_sheet]), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tofile(path)
+        paths.append(path)
+    return paths
+
+
 class Planner:
     """A picture for every piece of the narration that shows exactly what its visual asks for, never the same shot or
     photo twice. A piece with no such picture is left "missing" for the user to fill: never a generic stand-in."""
@@ -834,8 +885,9 @@ class Planner:
         """(usable, what the user should check in it): no card or credits, and no more text than allowed. Words on
         the picture (allowed for another film's trailer) or a logo in a corner are fine but asked to be checked."""
         why = ""
-        n = max(3, int(d / 1.5) + 1)   # a long clip can run into a card: look at it every ~1.5 s
-        for t in [ss + 0.1 + (d - 0.2) * k / (n - 1) for k in range(n)]:
+        # a clip can run past its scene into a card or a black gap: look at it every ~0.75 s and at its last frame
+        n = max(3, int(d / 0.75) + 1)
+        for t in [ss + 0.05 + (d - 0.1) * k / (n - 1) for k in range(n)]:
             img = self.frame(s["file"], t)
             if img is not None:
                 is_card, share = self.card(img)
@@ -881,10 +933,15 @@ class Planner:
                  if p and p["kind"] in ("clip", "still") and not p.get("custom")]
         used = {(p["file"], p["src"]) for p in clips}
         looks = [self.look({"file": p["file"], "start": p["src"], "end": p["srcend"]}) for p in clips]
+        uses = {}
+        for p in clips:
+            uses[p["file"]] = uses.get(p["file"], 0) + 1
         long = lambda s: dict(s, end=self.run_end.get((s["file"], s["start"]), s["end"]))  # noqa: E731
+        # an upload already used a lot goes to the back, so one clip does not fill the video
         pool = sorted((long(s) for s in self.shots if pred(s) and self.run_end.get((s["file"], s["start"]), s["end"]) - s["start"] >= d - 0.1
                        and (s["file"], s["start"]) not in used and (s["file"], s["start"]) not in skip
-                       and all(not (s["file"] == p["file"] and abs(s["start"] - p["src"]) < 8) for p in clips)), key=key)
+                       and all(not (s["file"] == p["file"] and abs(s["start"] - p["src"]) < 8) for p in clips)),
+                      key=lambda s: (uses.get(s["file"], 0) >= SOURCE_SOFT_MAX, key(s)))
         backup = None   # a usable shot with something to check: taken only when no clean one is found
         for s in pool[:40]:
             if self.bad(s, text_max) or any(float(self.np.mean(self.look(s) * o)) > 0.85 for o in looks):
@@ -894,6 +951,9 @@ class Planner:
             # around the face first; a long shot can run into a fade or a card, so then try its other parts
             tries = dict.fromkeys(round(min(hi, max(lo, t)), 2) for t in (best, best - d / 2, best + d / 2, lo, hi))
             for ss in tries:
+                # a shot's run can reach a part another piece already plays (other shots of the same run lead there)
+                if any(s["file"] == p["file"] and abs(ss - p.get("ss", p["src"])) < 8 for p in clips):
+                    continue
                 ok, why = self.clean(s, ss, d, text_max)
                 if not ok:
                     continue
@@ -1106,6 +1166,136 @@ def _trim_black(img):
     return img[y0:y1, x0:x1]
 
 
+_BOXES = {}
+
+
+def picture_box(path, n=12):
+    """(x, y, w, h): the picture inside the black bars of an upload, judged over the whole file. A channel's logo in a
+    bar ("CUT SCENE" in the corner of a fan upload) is not picture: a column or row counts only when it is lit over a
+    good part of its length in some frame."""
+    import cv2
+    import numpy as np
+    if path in _BOXES:
+        return _BOXES[path]
+    c = cv2.VideoCapture(path)
+    fw, fh = int(c.get(cv2.CAP_PROP_FRAME_WIDTH)), int(c.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total = c.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    rows = cols = None
+    for k in range(n if total > n else 0):
+        c.set(cv2.CAP_PROP_POS_FRAMES, int(total * (k + 0.5) / n))
+        ok, img = c.read()
+        if not ok:
+            continue
+        lit = img.max(axis=2) > 24
+        r, cl = lit.mean(axis=1), lit.mean(axis=0)
+        rows, cols = (r, cl) if rows is None else (np.maximum(rows, r), np.maximum(cols, cl))
+    c.release()
+    box = (0, 0, fw, fh)
+    if rows is not None:
+        ys, xs = np.flatnonzero(rows > 0.35), np.flatnonzero(cols > 0.35)
+        if len(ys) > fh * 0.3 and len(xs) > fw * 0.3:
+            x0, x1, y0, y1 = int(xs[0]), int(xs[-1]) + 1, int(ys[0]), int(ys[-1]) + 1
+            if x0 < 0.02 * fw and fw - x1 < 0.02 * fw:   # a dark edge a few pixels wide is not a bar
+                x0, x1 = 0, fw
+            if y0 < 0.02 * fh and fh - y1 < 0.02 * fh:
+                y0, y1 = 0, fh
+            if (x0, y0, x1, y1) != (0, 0, fw, fh):   # a soft edge round the picture: step in a little
+                x0, x1 = (x0 + 4, x1 - 4) if x1 - x0 < fw else (x0, x1)
+                y0, y1 = (y0 + 4, y1 - 4) if y1 - y0 < fh else (y0, y1)
+            box = (x0, y0, x1 - x0, y1 - y0)
+    _BOXES[path] = box
+    return box
+
+
+_SUBS = {}
+
+
+def subtitle_top(eyes, path, box, n=24):
+    """Where an upload's burned-in subtitles start in its picture (pixels from the picture's top), or None. Subtitles
+    run through the whole upload at one height: text centred in the lowest fifth of a good share of its frames, at
+    tops within a few pixels of each other. A sign, a chocolate bar or a cue card in one scene is not that."""
+    import cv2
+    import numpy as np
+    if path in _SUBS:
+        return _SUBS[path]
+    x, y, w, h = box
+    c = cv2.VideoCapture(path)
+    total = c.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    tops, seen = [], 0
+    for k in range(n if total > n else 0):
+        c.set(cv2.CAP_PROP_POS_FRAMES, int(total * (k + 0.5) / n))
+        ok, img = c.read()
+        if not ok:
+            continue
+        pic = img[y:y + h, x:x + w]
+        if pic.mean() < 20:   # a dark frame has no say
+            continue
+        seen += 1
+        low = [p for p in eyes.text_boxes(pic) if p.mean(0)[1] > 0.8 * h and abs(p.mean(0)[0] - w / 2) < 0.25 * w]
+        if low:
+            tops.append(min(float(p[:, 1].min()) for p in low))
+    c.release()
+    top = None
+    if seen and len(tops) >= 0.3 * seen:
+        mid = float(np.median(tops))
+        band = [t for t in tops if abs(t - mid) <= 15]
+        if len(band) >= max(3, 0.6 * len(tops)):
+            top = min(band)
+    _SUBS[path] = top
+    return top
+
+
+def frame_crop(box, size, sub_top=None):
+    """[x, y, w, h] to cut out of the upload's frames, or None for the whole frame: the picture without its bars, above
+    the subtitles, and made 16:9 when it is close to that already (a 4:3 picture keeps its bars; a scope picture its
+    letterbox)."""
+    x, y, w, h = box
+    if sub_top is not None and sub_top - 6 >= 0.7 * h:   # more would zoom in too far: leave the subtitles
+        h = int(sub_top) - 6
+    else:
+        sub_top = None
+    a = w / h
+    if sub_top is not None or 1.5 <= a <= 2.0:
+        if a > 16 / 9:
+            nw = int(h * 16 / 9)
+            x, w = x + (w - nw) // 2, nw
+        else:
+            nh = int(w * 9 / 16)
+            y, h = (y if sub_top is not None else y + (h - nh) // 2), nh
+    crop = [x - x % 2, y - y % 2, w - w % 2, h - h % 2]
+    return None if crop[2] >= size[0] - 1 and crop[3] >= size[1] - 1 else crop
+
+
+def piece_crop(p, eyes=None):
+    """The crop for one clip or film still of the plan (None for photos, the user's own files and clean frames)."""
+    if p.get("custom") or p["kind"] not in ("clip", "still"):
+        return None
+    src = p["file"] if p["kind"] == "clip" else p.get("clip")
+    if not src or not os.path.isfile(src):
+        return None
+    box = picture_box(src)
+    import cv2
+    c = cv2.VideoCapture(src)
+    size = (int(c.get(cv2.CAP_PROP_FRAME_WIDTH)), int(c.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    c.release()
+    return frame_crop(box, size, subtitle_top(eyes, src, box) if eyes is not None else None)
+
+
+def black_spots(ff, path, plan, least=0.4):
+    """Where the finished video goes black during the narration (a clip that ran past its scene):
+    [(piece number, start s, length s)]."""
+    r = subprocess.run([ff, "-v", "info", "-i", path, "-vf", f"scale=320:-2,blackdetect=d={least}:pix_th=0.06", "-an",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
+                       creationflags=editor.CREATE_NO_WINDOW)
+    end = plan[-1]["t1"] if plan else 0
+    out = []
+    for m in re.finditer(r"black_start:([\d.]+) black_end:([\d.]+)", r.stderr or ""):
+        a, b = float(m[1]), float(m[2])
+        if a < end - 0.05:
+            out.append((next((i + 1 for i, p in enumerate(plan) if p["t0"] <= a < p["t1"]), 0), a, b - a))
+    return out
+
+
 def compose(p, folder, eyes=None, who=None):
     """Then & now as one 16:9 picture: each photo cropped to its half around the biggest face (a half with no photo yet
     is left dark). Sets p["file"]; the labels are drawn when the video is made."""
@@ -1289,11 +1479,11 @@ def thumbnail_prompt(pkg, who, has_set):
             f"Photorealistic 16:9 YouTube thumbnail about {c['name']}, then and now.",
             f"The reference shows {c['name']} twice: the earlier photo left, the later photo right"
             + (f" (about {now_age(c)} years old)" if c.get("born") else "") + ".",
-            f"Show only {c['name']}, twice, as two large waist-up figures side by side filling the frame from edge to "
-            "edge: the earlier look on the left, the later look on the right, each with the clothes of its photo, heads "
-            "in the upper half, bodies cut by the bottom edge. Faces exactly as in the reference. No other people.",
-            "Background: each side keeps the mood and colours of its own photo, softly blurred, blending in the middle. "
-            "One real photo with the same light on both, not a collage.",
+            f"Show only {c['name']}, twice, standing side by side and seen from the knees up: the earlier look on the "
+            "left, the later look on the right, each with the clothes of its photo, both looking at the camera. Faces "
+            "exactly as in the reference, sharp and detailed, flattering glamorous film-studio light. No other people.",
+            "Background: each side keeps the mood and colours of its own photo, rich and vivid, blending in the middle. "
+            "One real photo with the same light on both, not a collage. Keep faces out of the bottom left corner.",
         ]
         if dead:
             lines.append("The later figure has big white angel wings and a thin golden halo; the earlier one has none.")
@@ -1302,11 +1492,14 @@ def thumbnail_prompt(pkg, who, has_set):
     lines = [
         f"Photorealistic 16:9 YouTube thumbnail: the cast of {pkg['film']}{f' ({year})' if year else ''}, then and now.",
         f"Each reference shows one actor: film still left, later photo right ({refs}).",
-        "Show each actor twice, young on the left and old on the right of the pair, as large waist-up figures, the "
-        "pairs side by side filling the frame from edge to edge, heads in the upper half, bodies cut by the bottom edge. Faces exactly as in the "
-        "references. The old figures look their age: wrinkles, grey hair, never younger.",
+        "Show each actor twice, young and old, all standing together as one happy group posing for a cast reunion "
+        "photo, seen from the knees up, smiling at the camera, filling the frame from edge to edge. Faces exactly as "
+        "in the references, sharp and detailed, flattering glamorous film-studio light, rich vivid 1950s-60s "
+        "Technicolor colours, costumes from the film for the young ones. The old figures look their age: wrinkles, "
+        "grey hair, never younger.",
         ("Background: the place in the last reference" if has_set else f"Background: a famous set of {pkg['film']}")
-        + ", softly blurred. One real photo with the same light on everyone, not a collage.",
+        + ", in focus. One real photo with the same light on everyone, not a collage. "
+        "Keep faces out of the bottom left corner.",
     ]
     if dead:
         lines.append(f"{' and '.join(dead)} died: only the OLD figure of {'that actor' if len(dead) == 1 else 'each'} "
@@ -1317,22 +1510,26 @@ def thumbnail_prompt(pkg, who, has_set):
     return " ".join(lines)
 
 
-def _text_width(ff, textfile, size, work):
-    """How wide `textfile` is in pixels in the channel font at `size`, as ffmpeg draws it."""
+THUMB_FONT = _ff_path(r"C:\Windows\Fonts\impact.ttf")  # the thumbnail title: tall and narrow, as on the first ones
+
+
+def _text_width(ff, textfile, size, work, font=BLACK):
+    """How wide `textfile` is in pixels in `font` at `size`, as ffmpeg draws it."""
     import cv2
     png = os.path.join(work, "measure.png")
     _run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=4000x{size * 2}", "-vf",
-          f"drawtext=fontfile='{BLACK}':textfile={textfile}:fontsize={size}:fontcolor=white:x=20:y={size // 2}",
+          f"drawtext=fontfile='{font}':textfile={textfile}:fontsize={size}:fontcolor=white:x=20:y={size // 2}",
           "-frames:v", "1", png], cwd=work)
     cols = (imread(png).max(axis=(0, 2)) > 100).nonzero()[0]
     return max(1, int(cols[-1] - cols[0] + 1)) if len(cols) else size * 10
 
 
 def thumbnail_title(ff, src, dst, pkg, work):
-    """The title over the drawn picture in the channel's font, as on the channel's thumbnails: the film and its year
-    in white, "CAST - THEN AND NOW" in yellow under it, both outlined in black. A video about one person has its own
-    title instead (or the package's `thumbnail` "text"): the part before ":" in white (else the person), the part
-    after it in yellow. A 1280 x 720 JPEG."""
+    """The title over the drawn picture, small in the bottom left corner as on the channel's first thumbnails
+    (Forbidden Planet): the film and its year in white, "THEN AND NOW" in yellow and a little bigger under it, in a
+    tall narrow font with a black outline and shadow, so the people stay the picture. A video about one person has
+    its own title instead (or the package's `thumbnail` "text"): the part before ":" in white (else the person), the
+    part after it in yellow. A 1280 x 720 JPEG."""
     os.makedirs(work, exist_ok=True)
     film, year = pkg["film"], pkg.get("year")
     if len(pkg["cast"]) == 1:
@@ -1340,26 +1537,22 @@ def thumbnail_title(ff, src, dst, pkg, work):
         top = (head.strip() if tail.strip() else pkg["cast"][0]["name"]).upper()
         low = (tail.strip() or "THEN AND NOW").upper()
     else:
-        top = f"{film} ({year})".upper() if year else film.upper()
-        low = "CAST - THEN AND NOW"
+        top = f"{film} {year}".upper() if year else film.upper()
+        low = "THEN AND NOW"
     with open(os.path.join(work, "thumb_top.txt"), "w", encoding="utf-8") as f:
         f.write(top)
     with open(os.path.join(work, "thumb_low.txt"), "w", encoding="utf-8") as f:
         f.write(low)
-    fit = lambda text, most: min(most, int(1180 / (len(text) * 0.66)))  # noqa: E731 - about the font's letter width
-    f2 = fit(low, 96)
-    f1 = min(fit(top, 104), round(f2 * 1.1))
-    x = "(w-tw)/2"
-    if len(pkg["cast"]) == 1:  # one block, measured in the font itself: the lower line a little smaller, both lines
-        w1 = _text_width(ff, "thumb_top.txt", 100, work)  # starting at the same left edge
-        w2 = _text_width(ff, "thumb_low.txt", 100, work)
-        f1 = min(130, int(100 * 1180 / max(w1, w2 * 0.8)))
-        f2 = int(f1 * 0.8)
-        x = str(max(40, (1280 - max(w1 * f1, w2 * f2) // 100) // 2))
-    y2 = 720 - 34 - f2
-    y1 = y2 - f1 - 14
-    text = lambda fn, size, y, col: (f"drawtext=fontfile='{BLACK}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
-                                     f"borderw={max(5, size // 12)}:bordercolor=black:x={x}:y={y}")
+    most = 760  # the text keeps to the left ~60% of the picture
+    w1 = _text_width(ff, "thumb_top.txt", 100, work, THUMB_FONT)
+    w2 = _text_width(ff, "thumb_low.txt", 100, work, THUMB_FONT)
+    f1 = min(78, int(100 * most / w1))
+    f2 = min(round(f1 * 1.25), int(100 * most / w2))
+    x, y2 = 36, 720 - 40 - f2
+    y1 = y2 - f1 - 4
+    text = lambda fn, size, y, col: (f"drawtext=fontfile='{THUMB_FONT}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
+                                     f"borderw={max(3, size // 18)}:bordercolor=black:shadowx=3:shadowy=3:"
+                                     f"shadowcolor=black@0.6:x={x}:y={y}")
     _run([ff, "-v", "error", "-y", "-i", src, "-vf",
           "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
           + text("thumb_top.txt", f1, y1, "white") + "," + text("thumb_low.txt", f2, y2, "0xffe600"),
@@ -1515,8 +1708,10 @@ def _ts(t):
     return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
 
 
-def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda _v: None, cancel=lambda: False):
-    """The pieces one by one (kept in `work`, so a changed piece is the only one made again), then captions and voice."""
+def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda _v: None, cancel=lambda: False,
+           eyes=None):
+    """The pieces one by one (kept in `work`, so a changed piece is the only one made again), then captions and voice.
+    Film is cut out of its black bars (and a logo in them) and, with `eyes`, above burned-in subtitles."""
     missing = [str(n + 1) for n, p in enumerate(plan)
                if p["kind"] == "missing" or (p["kind"] == "thenNow" and not (p.get("then") and p.get("now")))]
     if missing:
@@ -1525,6 +1720,12 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
     _, enc, pix = editor._encoder_args(ff, W, H, FPS)
     fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS}"
     parts = []
+    crops_file = os.path.join(work, "crops.json")
+    try:
+        with open(crops_file, encoding="utf-8") as f:
+            crops = json.load(f)
+    except (OSError, ValueError):
+        crops = {}
     for n, p in enumerate(plan):
         if cancel():
             raise CastError("Cancelled")
@@ -1534,8 +1735,15 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             move = MOVES[n % len(MOVES)]
             prev = MOVES[(n - 1) % len(MOVES)] if n and plan[n - 1]["kind"] not in ("clip", "thenNow") else None
             move = MOVES[(n + 1) % len(MOVES)] if move == prev else move
+        ck = json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("custom", False), eyes is not None])
+        if ck not in crops:
+            crops[ck] = piece_crop(p, eyes)
+            with open(crops_file, "w", encoding="utf-8") as f:
+                json.dump(crops, f)
+        crop = crops[ck]
         key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"), p.get("label")]
-                                      + ([move, "sharp2"] if photo else []) + [FPS, "glide1"]).encode()).hexdigest()[:16]
+                                      + ([move, "sharp2"] if photo else []) + [FPS, "glide1"]
+                                      + ([crop] if crop else [])).encode()).hexdigest()[:16]
         out = os.path.join(work, f"piece_{key}.mp4")
         parts.append(out)
         progress(n / len(plan))
@@ -1552,8 +1760,9 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
                     f"drawtext=fontfile='{FONT}':textfile=role_{key}.txt:x=112:y={H - 195}:fontsize=40:fontcolor=0xffd34d")
         tmp = out + ".tmp.mp4"
         if p["kind"] == "clip":
+            cut = "crop={2}:{3}:{0}:{1},".format(*crop) if crop else ""
             _run([ff, "-v", "error", "-y", "-ss", f"{p['ss']:.2f}", "-i", p["file"], "-t", f"{d:.3f}", "-an",
-                  "-vf", fit + ",tpad=stop_mode=clone:stop_duration=10" + name + f",format={pix}",
+                  "-vf", cut + fit + ",tpad=stop_mode=clone:stop_duration=10" + name + f",format={pix}",
                   "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
         elif p["kind"] == "thenNow":
             frames = int(d * FPS) + 1
@@ -1570,7 +1779,15 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
         else:
             frames = int(d * FPS) + 1
             # small photos are blown up a lot: sharpen them more (lanczos keeps the edges, unsharp brings detail back)
-            src = _upscale(ff, p["file"], work)
+            src = p["file"]
+            if crop:   # a film still: the same cut as its clip would get
+                img = imread(src)
+                if img is not None:
+                    x, y, cw, ch = crop
+                    src = os.path.join(work, f"crop_{key}.png")
+                    import cv2
+                    cv2.imencode(".png", img[y:y + ch, x:x + cw])[1].tofile(src)
+            src = _upscale(ff, src, work)
             img = imread(src)
             grow = min((W - 80) / img.shape[1], (H - 60) / img.shape[0]) if img is not None else 1.0
             sharp = round(min(1.3, 0.5 + 0.4 * max(0.0, grow - 1)), 2)

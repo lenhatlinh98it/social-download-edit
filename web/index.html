@@ -327,7 +327,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="cast" class="owner-only">Cast</button><button data-m="film" class="owner-only">Film</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="t3d" class="owner-only">3D</button><button data-m="cast" class="owner-only">Cast</button><button data-m="film" class="owner-only">Film</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -1072,6 +1072,59 @@
           </aside>
         </div>
 
+        <div class="ed-body t3-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="t3Info"></span></div>
+              <div class="ed-actions st-plan-row">
+                <textarea id="t3Pkg" rows="2" spellcheck="false" placeholder="Paste a 3D script package from Claude (JSON: the narration, voice, music and the story's 3D page)"></textarea>
+                <button class="btn ghost sm" id="t3PkgUse">Use package</button>
+                <button class="btn ghost sm" id="t3PkgOpen">Open file…</button>
+              </div>
+              <span class="muted st-hint">Flat cartoon people in a 3D toon world, drawn on the GPU. The shots follow the narration's words, so keep the wording as it is (fixing a typo is fine).</span>
+              <input id="t3Title" placeholder="Title of the video" spellcheck="false">
+              <textarea id="t3Script" rows="4" placeholder="The narration, word for word (from the package)"></textarea>
+              <div class="file-list" id="t3Shots"></div>
+            </div>
+            <div class="sc-log mono" id="t3Log"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice (AI Studio)</div>
+              <label class="ed-field">Chrome profile signed in to Google<select id="t3Profile"></select></label>
+              <label class="ed-field">Voice<input id="t3Voice" list="stVoices" spellcheck="false"></label>
+              <label class="ed-field">How it reads<textarea id="t3VoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="t3Music"><button data-v="none" class="on">None</button><button data-v="flow">Make in Flow Music</button><button data-v="file">My file</button></div>
+              <textarea id="t3MusicPrompt" rows="3"></textarea>
+              <button class="btn ghost sm" id="t3MusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="t3MusicName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <label class="ed-check"><input type="checkbox" id="t3Captions" checked> Captions — a few words at a time, low in the frame</label>
+              <span class="muted st-hint">About half a second a frame: a 1-minute video takes around 15 minutes.</span>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="t3Track"><div class="fill" id="t3Fill"></div></div>
+              <div class="ed-status" id="t3Status">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="t3Start">2 · Render video</button>
+                <button class="btn danger hidden" id="t3Cancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="t3Done" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="t3Edit">Open in Editor</button>
+                  <button class="btn ghost sm" id="t3Post">Post to TikTok</button>
+                  <button class="btn ghost sm" id="t3Show">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
         <div class="ed-body ca-only owner-only">
           <div class="ed-stage glass list-stage st-stage">
             <div class="st-card st-grow">
@@ -1374,6 +1427,7 @@
   <script src="story.js"></script>
   <script src="stickman.js"></script>
   <script src="s3d.js"></script>
+  <script src="t3d.js"></script>
   <script src="cast.js"></script>
   <script src="sync.js"></script>
 </body>

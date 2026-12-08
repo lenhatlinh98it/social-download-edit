@@ -76,6 +76,10 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
 6. **Deliver.** Save the package as `Downloads\shorts\Cast Then and Now\packages\<Film>.json`. Give the user a
    YouTube title, an SEO description and a timeline. Tell them to open the package in the Cast tab and click
    "2 · Find clips & plan". They should then fill the red pieces with My file, review the rest, and render.
+   The render does these by itself: crops black bars and the channel logos in them (e.g. "CUT SCENE"); crops an
+   upload's burned-in subtitles; and after the render, checks for black gaps. A black gap shows in the log as
+   "Piece N goes black…": Change that piece and render again. Prefer studio / Movieclips uploads in `clips` and
+   `filmClips`. Fan uploads with logos or subtitles get cropped and lose sharpness.
 
 ## Shape
 

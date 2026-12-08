@@ -570,7 +570,35 @@ const S = {};
 let EDL = [], CAPS = [], CAPTIONS = true, WORDS = [], NOW_T = 0, SHOT_LT = 0, SHOT_I = 0, EDL_START = 0, LANG = "en";
 /* Japanese: every text in a heavy Japanese font (the Latin black fonts have no kana) */
 const JA_STYLE = `<style>text{font-family:"Yu Gothic UI","Yu Gothic","Meiryo",sans-serif !important;font-weight:700 !important}</style>`;
-function whatifSetup(o) { Object.assign(LOOKS, o.characters || {}); EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; LANG = o.lang === "ja" ? "ja" : "en"; }
+/* ---------- 3D sets: the package's "plates", drawn by Flow as stylised 3D renders, with a camera move ----------
+   The pictures sit once in a hidden <svg id="plates"> and every frame only points at them (<use>). */
+let PLATES = {};
+const CAMS = { push: [[540, 960, 1.04], [540, 900, 1.24]], pull: [[540, 900, 1.26], [540, 960, 1.05]],
+  panL: [[660, 960, 1.2], [420, 960, 1.2]], panR: [[420, 960, 1.2], [660, 960, 1.2]], rise: [[540, 1120, 1.18], [540, 820, 1.18]],
+  drop: [[540, 820, 1.18], [540, 1120, 1.18]], orbit: [[400, 1000, 1.1], [680, 900, 1.3]], orbitL: [[680, 1000, 1.1], [400, 900, 1.3]],
+  crash: [[540, 960, 1.0], [540, 900, 1.5]], hold: [[540, 960, 1.08], [540, 950, 1.12]] };
+/* the camera: c is a preset name or [[cx, cy, zoom], [cx, cy, zoom]]; it travels over dur seconds (the zoom keeps the
+   frame filled, so keep zoom >= 1 and the centre within the zoomed margin) */
+function cam(lt, c = "push", dur = 3) {
+  const [a, b] = typeof c === "string" ? (CAMS[c] || CAMS.push) : c, k = c === "crash" ? easeOut(lt / .5) : ease(lt / dur) * .85 + clamp(lt / dur, 0, 1) * .15;
+  const z = a[2] + (b[2] - a[2]) * k, half = (v, m) => clamp(v, m / 2 / z, (m - m / 2 / z));
+  const cx = half(a[0] + (b[0] - a[0]) * k, W), cy = half(a[1] + (b[1] - a[1]) * k, H);
+  return `translate(${W / 2} ${H / 2}) scale(${z.toFixed(4)}) translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`;
+}
+function plate(name) {
+  if (PLATES[name]) return `<use href="#pl_${name}"/>`;
+  return `<rect width="${W}" height="${H}" fill="#3a4250"/><text x="540" y="900" text-anchor="middle" font-family="${FONT}" font-size="60" fill="#9aa4b4">3D SET</text><text x="540" y="980" text-anchor="middle" font-family="${FONT}" font-size="54" fill="#cfd6e2">${name}</text>`;
+}
+/* a 3D set with people in it: everything inside moves with the camera. o.dur: the camera's travel time */
+const set3d = (lt, name, c = "push", inner = "", o = {}) => `<g transform="${cam(lt, c, o.dur || 3)}">${plate(name)}${inner}</g>`;
+/* a soft contact shadow under someone's feet on a 3D set */
+const shadow = (x, y, w = 150, o = .35) => `<ellipse cx="${x}" cy="${y}" rx="${w}" ry="${w * .2}" fill="#000" opacity="${o}" filter="url(#blur12)"/>`;
+function platesSetup(p) {
+  PLATES = p || {}; let d = "";
+  for (const k in PLATES) d += `<image id="pl_${k}" href="${PLATES[k]}" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice"/>`;
+  document.getElementById("plates").innerHTML = `<defs>${d}</defs>`;
+}
+function whatifSetup(o) { Object.assign(LOOKS, o.characters || {}); EDL = o.edl; CAPS = o.caps || []; CAPTIONS = o.captions !== false; WORDS = o.words || []; LANG = o.lang === "ja" ? "ja" : "en"; platesSetup(o.plates); }
 function renderFrame(t) {
   const shot = EDL.find((e) => t >= e[1] && t < e[2]) || EDL[EDL.length - 1];
   const [name, a] = shot, lt = t - a, fn = S[name];

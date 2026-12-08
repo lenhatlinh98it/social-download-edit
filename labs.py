@@ -755,12 +755,16 @@ class Session:
 
     # ---------- AI Studio: narration ----------
     _VOICE_NAMES_JS = r"""() => {
-        // the voice names listed in the speaker panel (right half of the page)
-        const skip = /^(Voice|Voices|Style|Pace|Accent|Audio|Profile|Speaker|Settings|Director|Search|Close|Male|Female|Masculine|Feminine|Neutral|Language|Gender|Pitch|Run|Create|Delete|Save|Cancel)$/i;
+        // the voice names listed in the speaker panel: right of its voice search box (in a narrow window the panel
+        // takes more than the right half of the page)
+        const skip = /^(Voice|Voices|Style|Pace|Accent|Audio|Profile|Speaker|Settings|Director|Search|Close|Male|Female|Masculine|Feminine|Neutral|Language|Gender|Pitch|Run|Create|Delete|Save|Cancel|Tutor|Instructional)$/i;
+        const box = [...document.querySelectorAll('[placeholder*="voices" i]')].map((e) => e.getBoundingClientRect())
+            .find((r) => r.width);
+        const left = box ? box.x - 40 : innerWidth * 0.5;
         const seen = new Set();
-        for (const e of document.querySelectorAll('button, [role=option], li, mat-list-item')) {
+        for (const e of document.querySelectorAll('button, [role=option], [role=button], li, mat-list-item')) {
             const r = e.getBoundingClientRect();
-            if (!r.width || r.x < innerWidth * 0.5) continue;
+            if (!r.width || r.x < left) continue;
             const first = (e.innerText || '').trim().split('\n')[0].trim();
             if (/^[A-Z][a-z]{1,11}$/.test(first) && !skip.test(first)) seen.add(first);
         }

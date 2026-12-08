@@ -48,6 +48,27 @@ picks a picture for every sentence and shows the plan for review. It shares the 
    - `note` on every visual: what the picture must show. No `card`, no `thenNow`.
    - The app plays film about 65% of the time (never over 70%), clips that follow the sentences (2.5–8 s), the rest stills of the same scenes.
      The hook (first ~30 s) is all film.
+   - **Plan the scenes before writing visuals** (user, 2026-12-08: the Charlie plan repeated one scene for pieces
+     69–71 and many pieces did not match the words). The Charlie package gave 124 visuals only ~20 broad scenes, and
+     the app picks inside a matched upload by face size, not by the words, so the same shots came back again and again:
+     - A 15-min script needs ~40+ distinct `scene` texts. Each one is a single moment ("Veruca thrown down the garbage
+       chute", not "nut room"). Split a long stretch about one place into its moments.
+     - Name only scenes that exist as their own YouTube upload (Movieclips-style titles: "<Film> (2005) - <Moment>
+       Scene"). A scene nobody uploaded ("Wonka greeting the children") finds nothing and the app fills it with a
+       random clip.
+     - Behind-the-scenes lines (casting, writers, money, release, music, sets) do not get a film scene. Add
+       `filmClips` searches for "<Film> <year> making of", "behind the scenes", "<director> interview", and point
+       those lines at them (`"scene": "<Film> <year> making of <topic>"`), or use a `photo`.
+     - Never point two neighbouring visuals at the same `scene` unless they are about the same moment.
+     After the plan, check `<project>\review\sheet-NN.jpg`: start, middle and end frame of every piece beside its words.
+   - **Where each kind of line finds its picture** (what fixed the Charlie video, 2026-12-08):
+     - Production / history lines (casting, the director's choices, sets, squirrels, music): making-of interviews,
+       where the person speaks with a name card on screen.
+     - Writer, producer and release-date lines: the trailer's end credits ("Screenplay by …", "The Factory Opens
+       July 2005"). Add a `filmClips` search for the official trailer.
+     - Premiere / event lines: a picture of the place (e.g. the Grauman's handprints), as a `photo` or My file.
+     - Prefer studio / Movieclips uploads. Fan uploads with a channel logo ("CUT SCENE") or burned-in subtitles
+       are cropped by the app, but cropping costs sharpness: use them only when no clean upload has the scene.
 4. **Sources.** `filmClips`: 4–6 general searches ("<Film> <year> clip 4K"). `cast`: optional, only people who are
    in a `who` (actors to recognise in scenes, the author or director for photos), each with `clips` for their
    scenes. Never "opening" or "theme" searches.
@@ -59,6 +80,9 @@ picks a picture for every sentence and shows the plan for review. It shares the 
 6. **Deliver.** Save as `Downloads\shorts\Film Analysis\packages\<Film>.json`. Give the user a YouTube title, an SEO
    description and a facts timeline to review. Tell them to open it in the Film tab, click "2 · Find clips & plan",
    check the yellow pieces (another scene than the one named), fill the red ones with My file, and render.
+   The render does these by itself (no need to ask Claude): crops black bars, and the channel logos sitting in them;
+   crops an upload's burned-in subtitles; and after the render, checks for black gaps. A black gap shows in the log
+   as "Piece N goes black…": Change that piece and render again (only changed pieces are rebuilt).
 
 ## Shape
 

@@ -88,31 +88,38 @@ S.storeWide = (lt) => `<g transform="${pushIn(lt, 540, 1000, .04)}">${store()}
 
 New places go in the story's scenes.js as functions, like the sets above. If one proves reusable, move it to kit.js.
 
-## Main character: Finn (since 2026-12-07)
+## 3D sets (plates), since 2026-12-08
 
-The channel is built around one hero, in every story: `P("finn", ...)` (LOOKS.finn in cast.js).
+The look the user wants (like the HazesClips Shorts): **3D-rendered places with the flat 2D people standing in them**.
+The package's `plates` maps a set name to a Flow prompt: the place only, empty (the app adds the style: stylised 3D game
+render, no people, no text, open ground in the lower middle). At Render the app draws missing sets in Flow (9:16) into
+the project's `plates` folder and reuses them while the prompt stays the same. `whatif.py plates <json> <folder>` draws
+them from the command line; `whatif.py check <json> <grid.jpg> <folder>` shows them in the grid (grey placeholders without).
 
-- **Who:** Finn, 24, a curious, cheerful and very unlucky explorer who keeps ending up stuck in impossible places. He
-  survives on odd real facts, quick thinking and too much optimism; he talks to himself when it gets scary.
-- **Look (keep it the same every story):** chestnut swept hair, green eyes, freckles, a small scar through the left
-  eyebrow; red scarf (his grandpa's, a mountain rescuer); mustard field jacket with zip, collar, chest pocket, rolled
-  cuffs and elbow patches over a teal tee; green backpack; brown belt with pouch; gold watch; charcoal cargo pants
-  with knee patches; laced brown boots.
-- **Narration:** third person, naming him ("Finn wakes up in…", "Day three. Finn is out of water."), never "you"
-  (user, 2026-12-07).
-- **Side characters:** new for each story, declared in the package `characters`.
-- Detail options any look can use: `hairStyle: "swoop"`, `iris` (detailed eyes), `blush`, `freckles`, `scar`,
-  `gear` (jacket zip/collar/pocket/cuffs/patches, cargo pockets, knee patches), `hood`, `scarf`, `backpack` (+ `mat`),
-  `belt`, `watch`, `boots`.
+| Helper | What it does |
+|---|---|
+| `set3d(lt, name, cam, inner, {dur})` | The set with a camera move; `inner` (people, props) moves with it. Cameras: `push pull panL panR rise drop orbit orbitL crash hold`, or `[[cx, cy, zoom], [cx, cy, zoom]]`. |
+| `cam(lt, c, dur)`, `plate(name)` | The camera transform and the bare picture, for your own layering. |
+| `shadow(x, y, w)` | A soft contact shadow under feet on a set. |
+
+Keep people small enough for the place (scale 0.7–1.0 on wide sets, feet around y 1600). Put text on signs, files and
+cards as 2D overlays (Flow's lettering is unreliable). One set can serve several shots with different cameras; about
+12–15 sets per video.
+
+## Characters
+
+No main character since 2026-12-08 (Finn and his look `LOOKS.finn` stay in cast.js for old packages, but new
+stories do not use him). People in a story are extras drawn for it (workers, soldiers, scientists, a pilot),
+declared in the package `characters`. Detail options any look can use: `hairStyle: "swoop"`, `iris` (detailed
+eyes), `blush`, `freckles`, `scar`, `gear` (jacket zip/collar/pocket/cuffs/patches, cargo pockets, knee patches),
+`hood`, `scarf`, `backpack` (+ `mat`), `belt`, `watch`, `boots`.
 
 ## Story format (what the user wants)
 
-What If survival fiction: **Finn** (the main character, above) plus side characters made for this story (described
-in `characters`: a grumpy ranger, a kid sister, a dog owner…) stuck somewhere, told as a timeline ("Day one…",
-"Hour four…"). Jake and Mia are no longer the cast (user, 2026-12-07). The danger rises, one or two real survival facts are woven in,
-and it ends on a comic or creepy twist. **Hook first:** the first sentence states the stake in ≤ 12 words and the
-first shot (`flash0`) flashes forward to the biggest moment with the premise in big letters. Viewers left at 0:01
-when the videos opened on scene-setting (TikTok analytics, 2026-12-07). **Comment bait** (user, 2026-12-07): one
-hateable side character (selfish, smug, blames Finn, gets away with it) and one true "hot take" said so people
-argue, near the end.
-200–230 words. Voice Mako, a fast tense reading style, and a Flow Music prompt per story.
+Since 2026-12-08: **theory / investigation stories** told to the viewer, no main character. A mystery people argue
+about (how the pyramids were built, what Area 51 hides, the Bermuda Triangle…): the known facts, three theories each
+wilder than the last, a twist, and a last line asking which theory viewers believe. Rumours and unproven claims are
+fine, said as theories ("some say…"). **Hook first:** the first sentence states the mystery in ≤ 12 words and the
+first shot (`flash0`) flashes forward to the most striking image with the premise in big letters. Viewers left at
+0:01 when the videos opened on scene-setting (TikTok analytics, 2026-12-07). 200–230 words. Voice Mako, a fast tense
+reading style, and a Flow Music prompt per story.
