@@ -135,7 +135,7 @@ def load_package(text):
            "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {},
            "short": [str(q).strip() for q in p.get("short") or [] if str(q).strip()],
            "thumbnail": {k: str(v).strip() for k, v in (p.get("thumbnail") or {}).items()
-                         if k in ("then", "now", "text") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
+                         if k in ("then", "now", "text", "line") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
     pkg["visuals"] = _visuals(p.get("visuals"), pkg)
     return pkg
 
@@ -208,8 +208,9 @@ def _get(url):
 
 
 def _fetch(url, dst, cancel):
-    """Download one file; Commons answers 429 when asked too fast, so wait and try again."""
-    for wait in (1, 10, 30, 60):
+    """Download one file; a server that answers 429 (asked too fast) is waited for and tried again, unless it asks
+    for more than a minute (Commons asks ten minutes for an original file): then the file is skipped."""
+    for wait in (0.3, 10, 30):
         if cancel():
             raise CastError("Cancelled")
         time.sleep(wait)
@@ -222,7 +223,22 @@ def _fetch(url, dst, cancel):
         except urllib.error.HTTPError as ex:
             if ex.code != 429:
                 raise
+            after = ex.headers.get("Retry-After") or ""
+            if after.isdigit() and int(after) > 60:
+                return False
     return False
+
+
+def _commons_thumb(ii):
+    """A cached thumbnail of a Commons file: 1280, 960 or 500 px wide, below the original's width. The original file
+    itself is throttled hard (429, wait ten minutes), and other widths are refused."""
+    url = ii["url"].split("?")[0]
+    w = next((s for s in (1280, 960, 500) if s < ii.get("width", 0)), None)
+    if not w or "/wikipedia/commons/" not in url:
+        return url
+    base, name = url.rsplit("/", 1)
+    return base.replace("upload.wikimedia.org/wikipedia/commons/", "thumb.wikimedia.org/wikipedia/commons/thumb/") \
+        + f"/{name}/{w}px-{name}"
 
 
 def _clean_html(s):
@@ -245,7 +261,7 @@ def commons_photos(name, folder, cancel, n=PHOTOS, search=None, prefix="photo"):
     q = urllib.parse.urlencode({"action": "query", "generator": "search",
                                 "gsrsearch": f"{search} filetype:bitmap" if search else f'intitle:"{name}" filetype:bitmap',
                                 "gsrnamespace": 6, "gsrlimit": 40, "prop": "imageinfo", "iiprop": "url|size|extmetadata",
-                                "iiurlwidth": 1280, "format": "json"})  # a standard thumbnail size: served from cache, not throttled
+                                "format": "json"})
     pages = (_get("https://commons.wikimedia.org/w/api.php?" + q).get("query") or {}).get("pages", {}).values()
     found, surname = [], name.split()[-1].lower()
     for p in sorted(pages, key=lambda p: p.get("index", 0)):
@@ -266,10 +282,44 @@ def commons_photos(name, folder, cancel, n=PHOTOS, search=None, prefix="photo"):
     got = []
     for p, ii, md, lic in found:
         dst = os.path.join(folder, f"{prefix}{len(got) + 1}.jpg")
-        if not _fetch(ii.get("thumburl") or ii["url"], dst, cancel) or not _fix_photo(dst):
+        if not _fetch(_commons_thumb(ii), dst, cancel) or not _fix_photo(dst):
             continue
         got.append({"file": dst, "title": p["title"], "license": lic, "author": _clean_html(md.get("Artist", {}).get("value")),
                     "page": ii.get("descriptionurl", ""), "year": _year(md, p["title"]), "search": search or ""})
+        if len(got) >= n:
+            break
+    return got
+
+
+OPENVERSE = "https://api.openverse.org/v1/images/"
+OPENVERSE_V = 1  # bump to fetch Openverse photos again for projects gathered before
+OPENVERSE_LICENSES = "by,by-sa,cc0,pdm"  # free for a monetised channel: no NC (non-commercial) or ND (no derivatives)
+
+
+def openverse_photos(name, folder, cancel, n=8, search=None, prefix="ov"):
+    """Free photos from Openverse (mostly Flickr) with author and licence. Commons files are left out: commons_photos
+    has them already. Without `search`: photos titled with the person's surname; with it: what Openverse finds."""
+    q = urllib.parse.urlencode({"q": search or name, "license": OPENVERSE_LICENSES, "page_size": 20})  # 20 is the most without an API key
+    found, surname = [], name.split()[-1].lower()
+    for r in _get(f"{OPENVERSE}?{q}").get("results", []):
+        if r.get("source") == "wikimedia" or (r.get("height") or 0) < 500 \
+                or (not search and surname not in (r.get("title") or "").lower()):
+            continue
+        found.append(r)
+    got = []
+    for r in found:
+        dst = os.path.join(folder, f"{prefix}{len(got) + 1}.jpg")
+        try:
+            if not _fetch(r["url"], dst, cancel) or not _fix_photo(dst):
+                continue
+        except (OSError, ValueError):  # a Flickr file that is gone
+            continue
+        lic = r.get("license", "")
+        lic = {"cc0": "CC0", "pdm": "Public domain"}.get(lic) or f"CC {lic.upper()} {r.get('license_version') or ''}".strip()
+        title = (r.get("title") or name).strip()
+        got.append({"file": dst, "title": title, "license": lic, "author": (r.get("creator") or "").strip(),
+                    "source": "openverse", "page": r.get("foreign_landing_url") or "", "year": _year({}, title),
+                    "search": search or ""})
         if len(got) >= n:
             break
     return got
@@ -484,6 +534,15 @@ def gather(pkg, folder, ff, fp, log, progress, cancel, tmdb_key=""):
                     + ", ".join(str(p["year"] or "?") for p in found))
             except (OSError, ValueError, KeyError) as ex:
                 log(f"  TMDB photos of {c['name']}: {ex}")
+        if c and item.get("openverse") != OPENVERSE_V:
+            try:
+                found = openverse_photos(c["name"], sub, cancel)
+                item["photos"] = [p for p in item["photos"] if p.get("source") != "openverse" or p.get("search")] + found
+                item["openverse"] = OPENVERSE_V
+                log(f"{c['name']}: {len(found)} photo(s) on Openverse, years: "
+                    + ", ".join(str(p["year"] or "?") for p in found))
+            except (OSError, ValueError, KeyError) as ex:
+                log(f"  Openverse photos of {c['name']}: {ex}")
         for v in pkg["visuals"] if c else []:  # the photos one part of the story asks for: "with his wife", "Emmy"…
             if v["who"] != who or not v["search"] or v["search"] in item.setdefault("searches", []):
                 continue
@@ -492,9 +551,14 @@ def gather(pkg, folder, ff, fp, log, progress, cancel, tmdb_key=""):
             except (OSError, ValueError, KeyError) as ex:
                 log(f"  Commons search “{v['search']}”: {ex}")
                 continue
+            if len(found) < 3:  # Commons has little of that moment: Openverse (Flickr) may have it
+                try:
+                    found += openverse_photos(c["name"], sub, cancel, 4, v["search"], f"ovs{len(item['searches']) + 1}_")
+                except (OSError, ValueError, KeyError) as ex:
+                    log(f"  Openverse search “{v['search']}”: {ex}")
             item["photos"] += found
             item["searches"].append(v["search"])
-            log(f"Commons “{v['search']}”: {len(found)} photo(s)")
+            log(f"Commons/Openverse “{v['search']}”: {len(found)} photo(s)")
         scenes = list(dict.fromkeys(v.get("scene") for v in pkg["visuals"] if v.get("scene")))
         queries = ([(q, pkg["film"], 3) for q in pkg["filmClips"]] + [(q, pkg["film"], 1) for q in scenes] if not c else
                    [(q, pkg["film"], 2) for q in c["clips"]] + [(f["query"], f["name"], 1) for f in c["films"]])
@@ -1560,6 +1624,136 @@ def thumbnail_title(ff, src, dst, pkg, work):
     return dst
 
 
+# ---------- film thumbnail ----------
+FILM_THUMBS = 3  # thumbnails made per Film video, each from a different scene: the user keeps the best one
+
+
+def _film_frames(pkg, plan, eyes, words=None, per=3):
+    """[(score, picture, face box)] of the film's own scenes in the plan: frames cut out of their bars and above
+    burned-in subtitles, scored by one big, sharp face and no on-screen text. The package's `thumbnail` "line" (a
+    sentence of the script) puts the picture on screen at that line first."""
+    import cv2
+    film = pkg["film"].lower()
+    line = (pkg.get("thumbnail") or {}).get("line")
+    want = None
+    if line and words:
+        a, b = short_parts(words, [line])[0]
+        want = (a + b) / 2
+    out = []
+    for p in plan:
+        if p["kind"] not in ("clip", "still") or not p.get("file") or (p.get("tag") or "").lower() != film:
+            continue
+        crop = piece_crop(p, eyes)
+        if p["kind"] == "clip":
+            span = p["t1"] - p["t0"]
+            imgs = [frame_at(p["file"], p.get("ss", 0) + span * k) for k in ((0.2, 0.5, 0.8) if per > 1 else (0.5,))]
+        else:
+            imgs = [imread(p["file"])]
+        for img in imgs:
+            if img is None:
+                continue
+            if crop and p["kind"] == "clip":
+                x, y, w, h = crop
+                img = img[y:y + h, x:x + w]
+            img = _trim_black(img)
+            if img.shape[0] < 200 or img.mean() < 28 or eyes.text_share(img) > 0.004:
+                continue
+            faces = sorted(eyes.faces(img, 0.8), key=lambda f: -f[1])
+            if not faces:
+                continue
+            share, box = faces[0][1], faces[0][2]
+            x, y, w, h = [int(v) for v in box]
+            face = img[max(0, y):y + h, max(0, x):x + w]
+            sharp = cv2.Laplacian(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var() if face.size else 0
+            score = min(share, 0.12) * 600 + min(sharp, 400) / 20 - 25 * (len(faces) > 2) - 40 * (img.shape[0] < 480)
+            if re.search(r"interview|making|behind|featurette|premiere|press", (p.get("scene") or "") + " " + (p.get("note") or ""), re.I):
+                score -= 60   # the film itself, not a talking head from its extras
+            if want is not None and p["t0"] <= want < p["t1"]:
+                score += 1000
+            out.append((score, img, (x, y, w, h), p["file"]))
+    return out
+
+
+def _thumb_lines(text):
+    """The thumbnail words in two lines: at "|" when given, else split where the two lines are closest in length."""
+    text = " ".join(text.upper().split())
+    if "|" in text:
+        a, _, b = text.partition("|")
+        return a.strip(), b.strip()
+    ws = text.split()
+    if len(ws) < 2:
+        return "", text
+    k = min(range(1, len(ws)), key=lambda i: abs(len(" ".join(ws[:i])) - len(" ".join(ws[i:]))))
+    return " ".join(ws[:k]), " ".join(ws[k:])
+
+
+def film_thumbnail(ff, img, face, text, dst, work):
+    """A Phê Phim style thumbnail: the film frame graded richer with the face pushed to one side, a dark fade on the
+    other and the hook words big there in two lines (white, then yellow) with a black outline. A 1280 x 720 JPEG."""
+    import cv2
+    import numpy as np
+    os.makedirs(work, exist_ok=True)
+    W, H = 1280, 720
+    h, w = img.shape[:2]
+    k = max(W / w, H / h) * 1.12  # a little zoom: room to move the face sideways
+    img = cv2.resize(img, (round(w * k), round(h * k)), interpolation=cv2.INTER_CUBIC)
+    fx, fy = (face[0] + face[2] / 2) * k, (face[1] + face[3] / 2) * k
+    left = fx < img.shape[1] / 2   # the face stays on its own side; the words go on the other
+    x0 = int(min(max(fx - W * (0.3 if left else 0.7), 0), img.shape[1] - W))
+    y0 = int(min(max(fy - H * 0.42, 0), img.shape[0] - H))
+    pic = img[y0:y0 + H, x0:x0 + W].astype(np.float32) / 255
+    # grade: more contrast and colour, the film's own tones
+    pic = np.clip((pic - 0.5) * 1.18 + 0.5, 0, 1)
+    grey = pic.mean(axis=2, keepdims=True)
+    pic = np.clip(grey + (pic - grey) * 1.25, 0, 1)
+    ramp = np.linspace(0, 1, W, dtype=np.float32)
+    shade = np.clip((ramp - 0.42) / 0.4, 0, 1) if left else np.clip((0.58 - ramp) / 0.4, 0, 1)
+    pic *= (1 - 0.62 * shade)[None, :, None]
+    canvas = os.path.join(work, "film_thumb_bg.png")
+    cv2.imencode(".png", (pic * 255).astype(np.uint8))[1].tofile(canvas)
+    top, low = _thumb_lines(text)
+    font = THUMB_FONT if (top + low).isascii() else BLACK  # Impact has no Vietnamese marks
+    for name, s in (("film_top.txt", top), ("film_low.txt", low)):
+        with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+            f.write(s or " ")
+    room = int(W * 0.48)
+    w2 = _text_width(ff, "film_low.txt", 100, work, font)
+    f2 = min(170, int(100 * room / w2))
+    f1 = min(f2, int(100 * room / _text_width(ff, "film_top.txt", 100, work, font))) if top else 0
+    block = f1 + f2 + (12 if top else 0)
+    y1 = (H - block) // 2
+    y2 = y1 + (f1 + 12 if top else 0)
+    cx = W * 0.735 if left else W * 0.265
+    text_at = lambda fn, size, y, col: (f"drawtext=fontfile='{font}':textfile={fn}:fontsize={size}:fontcolor={col}:"  # noqa: E731
+                                        f"borderw={max(4, size // 16)}:bordercolor=black:shadowx=4:shadowy=4:"
+                                        f"shadowcolor=black@0.7:x={int(cx)}-text_w/2:y={y}")
+    vf = ([text_at("film_top.txt", f1, y1, "white")] if top else []) + [text_at("film_low.txt", f2, y2, "0xffd400")]
+    _run([ff, "-v", "error", "-y", "-i", canvas, "-vf", ",".join(vf), "-frames:v", "1", "-q:v", "2", dst], cwd=work)
+    return dst
+
+
+def film_thumbnails(ff, pkg, plan, eyes, folder, work, words=None, n=FILM_THUMBS, name="Film"):
+    """`n` thumbnails from the best frames of different scenes; returns their paths (best first)."""
+    frames = sorted(_film_frames(pkg, plan, eyes, words), key=lambda f: -f[0])
+    if not frames:
+        raise CastError("No scene of the film with a clear face yet: find the scenes and make the plan first")
+    t = pkg.get("thumbnail") or {}
+    text = t.get("text") or pkg["film"]
+    picked, used = [], set()
+    for f in frames:
+        if f[3] in used:
+            continue
+        used.add(f[3])
+        picked.append(f)
+        if len(picked) == n:
+            break
+    out = []
+    for k, (_, img, face, _) in enumerate(picked):
+        dst = editor.unique_output(folder, f"{name} thumbnail {k + 1}", ".jpg")
+        out.append(film_thumbnail(ff, img, face, text, dst, work))
+    return out
+
+
 # ---------- 4. render ----------
 END_CARD = 15.0  # seconds after the narration: thanks and subscribe, room for YouTube's end screen (5-20 s)
 
@@ -1937,7 +2131,8 @@ def credits(src):
     for v in src.values():
         for p in v.get("photos", []):
             if p.get("author") and not re.search(r"public domain|^pd|cc0", p.get("license", ""), re.I):
-                lines.append(f"\"{p['title'][5:].rsplit('.', 1)[0]}\" by {p['author']}, {p['license']}")
+                title = p["title"][5:].rsplit(".", 1)[0] if p["title"].startswith("File:") else p["title"]
+                lines.append(f"\"{title}\" by {p['author']}, {p['license']}")
     if any(p.get("source") == "tmdb" for v in src.values() for p in v.get("photos", [])):
         lines.append("Some images from TMDB (themoviedb.org). This product uses the TMDB API but is not endorsed or "
                      "certified by TMDB.")

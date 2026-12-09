@@ -16,15 +16,25 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    marriages, death. Write nothing you could not check. Get each actor's `born` year: the age filter needs it.
 2. **Narration** (`script`), English, in paragraphs separated by a blank line:
    - A hook paragraph: three unnamed secrets.
-   - One paragraph per actor, starting "Number one is <full name>, who played <role>…". Then cover age and
-     birthplace, career, scandal, marriages, and death or life now. End with a line contrasting the film with the
-     actor's life.
+   - One paragraph per actor. **Open on a teaser, not a birth date** (user, 2026-12-09: every paragraph starting
+     "Number N is … He was born on <day month year>" made all videos read the same, a mass-produced template, and
+     full dates are dead air). The first sentence is the most surprising fact of that actor's story, taken from later
+     in the same paragraph (a prison sentence, an Oscar, a six-day marriage, a 23-hour shoot), then "<Name> played
+     <role>, …", then the birth year and place only (no day and month, unless the date itself is the story). Vary the
+     kind of teaser: a number, a contrast, a then/now, a question. Then career, setbacks, marriages, death or life now.
+     End with a line contrasting the film with the actor's life.
+   - Two kinds of film (user, 2026-12-09; channel: Hollywood legends, classic 70s–90s films and TV, "every star
+     has a story"). **Classic / legends** (Forbidden Planet, Grease, Home Alone): nostalgic, what happened to them
+     after the film, the legends we lost. **Recent films with mid-career or young stars** (The Avengers): still then
+     and now, told as the road to the top: the steps, setbacks and breaks that took each actor from unknown to where
+     they are today.
    - Partway through, a short paragraph asking viewers to comment and subscribe.
    - Length: 16–22 min for a full video, about 2,300–3,000 words.
 3. **Visuals.** This is the user's rule: the picture must match the words exactly. A part about the actor young
    shows them young; old age shows them old; family shows them with the spouse or child; an award shows the
    award; a named film shows that film. Write one visual per sentence, or per group of sentences that show the same
    thing. `from` is the first words of the part, copied exactly from the script and in order.
+   - The card visual (`card: true`) starts on the teaser sentence, so the name card shows while the teaser plays.
    - `{"show": "film", "who": name}`: a scene of this film with the actor in it. Leave out `who` for a scene
      with none of the cast, as in the hook and the comments ask.
    - `{"show": "clip", "film": "Airplane", "who": name}`: another film. Its `name` must be in that actor's
@@ -73,8 +83,11 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
 5. **Check.** Load the package before sending it:
    `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
    Fix every error it reports.
-6. **Deliver.** Save the package as `Downloads\shorts\Cast Then and Now\packages\<Film>.json`. Give the user a
-   YouTube title, an SEO description and a timeline. Tell them to open the package in the Cast tab and click
+6. **Deliver.** Save the package as `Downloads\shorts\Cast Then and Now\packages\<Film>.json`, with a `youtube`
+   block `{"title", "description", "tags"}`, and next to it `<Film> - youtube.md` (title, description, tags to
+   copy). The description ends with "Subscribe to Reel Then & Now and relive the magic, because every star has a
+   story!", a line for the credits from credits.txt, and the channel hashtags: #HollywoodThenAndNow
+   #ReelThenAndNow #ClassicMovies #MovieStars #CelebrityThenAndNow. Give the user a timeline. Tell them to open the package in the Cast tab and click
    "2 · Find clips & plan". They should then fill the red pieces with My file, review the rest, and render.
    The render does these by itself: crops black bars and the channel logos in them (e.g. "CUT SCENE"); crops an
    upload's burned-in subtitles; and after the render, checks for black gaps. A black gap shows in the log as
@@ -91,7 +104,7 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
            "films": [{"name": "Airplane", "query": "Airplane 1980 trailer"}]}],
  "filmClips": ["Forbidden Planet 1956 clip 4K"], "commons": ["File:Forbidden Planet trailer.webm"],
  "visuals": [{"from": "They landed on a planet", "show": "film", "note": "the starship landing"},
-             {"from": "Number one is Leslie Nielsen", "show": "film", "who": "Leslie Nielsen", "card": true},
+             {"from": "He was legally deaf for most", "show": "film", "who": "Leslie Nielsen", "card": true},
              {"from": "Leslie Nielsen died in his", "show": "photo", "who": "Leslie Nielsen", "age": [74, 84],
               "note": "Leslie Nielsen in his last years"}],
  "short": ["He went from a prison cell to the biggest movie franchise on Earth.", "…"],

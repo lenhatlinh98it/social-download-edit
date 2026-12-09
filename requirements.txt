@@ -6,3 +6,4 @@ faster-whisper==1.2.1
 opencv-python==5.0.0.93
 # Sync between PCs (owner edition): encrypt the data before it goes to GitHub
 cryptography==50.0.2
+deep-translator==1.11.4

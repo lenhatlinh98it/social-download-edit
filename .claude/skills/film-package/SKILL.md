@@ -19,14 +19,31 @@ picks a picture for every sentence and shows the plan for review. It shares the 
    transcript (YouTube "Show transcript" in the browser) and use its facts and readings. A number in it that clashes
    with what you know, leave out or say vaguely, and list it as unconfirmed.
 2. **Narration** (`script`), English, paragraphs separated by a blank line, about 1,800–2,700 words (10–15 min, the
-   user's length since 2026-12-07):
-   - Hook (~20 s): the film's sharpest question or contradiction, no title card talk.
-   - The title or premise explained, then one paragraph per theme: a relationship, a symbol, a villain, the
-     miracle or twist, the ending. Tell each through the scenes that show it, then say what it means.
-   - A short paragraph asking viewers to comment (a real question that splits people) and subscribe, partway.
-   - Context: the time the film is set in, what each character stands for, and the criticism it got.
-   - Behind the scenes: casting, how it was made, what it earned (checked facts only).
+   user's length since 2026-12-07). The videos are for the user's channel **Beyond The Frame** (2026-12-09): "Watching
+   a movie is one thing. Understanding it is another." Its promise is hidden meanings, complex or misunderstood
+   characters, dark secrets behind the scenes, controversial themes and endings explained, **not recaps**.
+   - Shape, by share of the words: **analysis and character psychology ~55%**, **behind the scenes ~30%**, hook +
+     setup + ending ~15%. The Charlie script went 32% analysis, 45% production history, and still had a recap, a
+     cast roll call and box office. That is what to avoid.
+   - Hook (~20 s): the film's sharpest contradiction, hidden meaning or dark secret. No title-card talk.
+   - Setup: only the plot a viewer needs for the first theme, 2–4 sentences. No scene-by-scene recap. Give more of
+     the plot only when a theme needs it, inside that theme.
+   - Themes, one paragraph each: a symbol, a relationship, what a character wants and fears (why they act as they
+     do, what wound drives them, what they stand for), the twist, the ending explained. Tell each through the scenes
+     that show it, then say what it means. Give one main character a full psychological arc.
+   - Behind the scenes, **woven in**: put each fact beside the theme it explains (the director's own life ↔ the
+     hero's, a cut scene that changes the meaning, a studio fight over the ending). Do not save them all for the end.
+     Keep a fact only if it is surprising, a "secret", or changes how the film reads: dangerous stunts, practical
+     effects, a role someone fought for, a secret recording, an actor's real feelings. Out: lists of writers and
+     directors who were considered, deal dates, premiere venues, and roll calls of who plays whom.
+   - The numbers, in **one short beat (~20–30 s)**, told as a story and not a list (user, 2026-12-09: viewers want
+     them): the budget, the release date, what it earned, and the big nominations or wins. Frame them as a stake or
+     a turn: "$150 million on a dark film for children… it made $475 million, the 8th biggest of 2005", or flop →
+     cult classic. Put the beat where it lands best: after the risk the studio took, or near the end with the
+     reception.
+   - One controversial theme or reading that splits people → the comment ask (a real question, partway) and subscribe.
    - End on the film's last image and one line that turns the theme to the viewer.
+   - Description hashtags: #MovieAnalysis #MovieExplained #FilmBreakdown #HiddenMovieDetails #BeyondTheFrame.
    - Voice: `"voice": "Knox"` (warm and low, so the Film channel sounds unlike the Cast videos, which use Riko;
      user's choice 2026-12-07). `voiceStyle` stays brisk with short pauses, warm and intimate in tone.
 3. **Visuals.** The user's rule: the picture matches the words. One visual per sentence or per group of sentences
@@ -76,8 +93,23 @@ picks a picture for every sentence and shows the plan for review. It shares the 
    clause that stands alone), in story order: the hook first, the turning points, the payoff last. Together they
    must read as one tiny story and last 40–50 s (≈ 2.9 words a second, so 120–145 words). The Short button in the
    tab cuts them out of the rendered video into one vertical Short with captions.
+   **Thumbnail.** Give `thumbnail`: `{"text": "THE MIRACLE | THEY EXECUTED", "line": "<a script sentence>"}`.
+   `text` is the hook in 2–5 big words (a `|` splits the two lines: white, then yellow), the way Phê Phim's
+   thumbnails do it, not the film's title. `line` (optional) is a sentence, word for word, whose scene shows a
+   character's face. The Thumbnail button in the Film tab makes 3 thumbnails from the film's own scenes (the
+   biggest sharp face, no on-screen text), the first from that line's scene.
 5. **Check.** `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
-6. **Deliver.** Save as `Downloads\shorts\Film Analysis\packages\<Film>.json`. Give the user a YouTube title, an SEO
+6. **Deliver.** Save as `Downloads\shorts\Film Analysis\packages\<Film>.json`, and next to it
+   `<Film> - thumbnail.md` (user, 2026-12-09: they paste it into Gemini/Flow to draw the thumbnail; the channel's
+   market is the US). The .md holds, in English: the YouTube title, the video's angle in one or two sentences, the US
+   style rules, then **3 variants** for YouTube's Test & Compare, each a ready-to-paste prompt: 16:9 1280x720
+   photorealistic; **2–4 words** that open a curiosity gap (WONKA'S DARK SECRET, HE WAS INNOCENT, JENNY WASN'T THE
+   VILLAIN), not a summary of the theme; the main character as the film's actor played them, described costume by
+   costume, chest-up on the right 45%, eyes to camera, no sunglasses, **one clear emotion** (sad, haunted, afraid -
+   never a vague smile); a recognisable set from the film; a **clue inset** circle showing the hidden detail with a thick
+   red arrow to the face; the left 45% dark for the text (white line, yellow #FFD400 line, tall heavy condensed
+   sans-serif, thick red brush underline); no logos, watermarks or extra words, bottom-right corner kept clean. Every
+   word and clue must come from the script. Then the key facts from the script the pictures rely on, then the full script. Give the user a YouTube title, an SEO
    description and a facts timeline to review. Tell them to open it in the Film tab, click "2 · Find clips & plan",
    check the yellow pieces (another scene than the one named), fill the red ones with My file, and render.
    The render does these by itself (no need to ask Claude): crops black bars, and the channel logos sitting in them;
@@ -96,5 +128,6 @@ picks a picture for every sentence and shows the plan for review. It shares the 
  "visuals": [{"from": "A man who could heal", "show": "film", "scene": "The Green Mile 1999 John Coffey execution scene",
               "note": "John Coffey walked to the electric chair"}],
  "short": ["A man who could heal was sent to the electric chair.", "…"],
+ "thumbnail": {"text": "THE MIRACLE | THEY EXECUTED", "line": "A man who could heal was sent to the electric chair."},
  "script": "…"}
 ```

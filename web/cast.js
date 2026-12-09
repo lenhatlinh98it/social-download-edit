@@ -56,6 +56,7 @@ function caThenNowHtml(p, i, who) {
       <div class="ed-spacer"></div><span class="muted">${esc(who)}</span></div>
     ${gaps.length ? `<div class="ca-need">No photo yet for ${gaps.map((h) => h === "then" ? "THEN (left)" : "NOW (right)").join(" and ")} — drop one on that half</div>` : ""}
     <div class="ca-text" title="${esc(p.text)}">${esc(p.text)}</div>
+    ${p.vi ? `<div class="ca-vi" title="${esc(p.vi)}">VN: ${esc(p.vi)}</div>` : ""}
     <div class="ca-btns">${btn("ca-file", "then", "Then: file…")}${btn("ca-file", "now", "Now: file…")}
       ${gaps.map((h) => btn("ca-google", h, `Google: ${h}`)).join("")}</div></div>`;
 }
@@ -75,6 +76,7 @@ function caPieceHtml(p, i) {
     ${p.note ? `<div class="ca-need" title="What this picture must show">${esc(p.note)}</div>` : ""}
     ${near && p.why ? `<div class="ca-why">Check: ${esc(p.why)}</div>` : ""}
     <div class="ca-text" title="${esc(p.text)}">${esc(p.text)}</div>
+    ${p.vi ? `<div class="ca-vi" title="${esc(p.vi)}">VN: ${esc(p.vi)}</div>` : ""}
     <div class="ca-btns"><button class="btn ghost sm ca-change"${missing ? " disabled" : ""}>Change</button>
       <button class="btn ghost sm ca-file">My file…</button>
       <button class="btn ghost sm ca-google" title="Search Google Images for this picture in your browser">Google Images</button></div></div>`;
@@ -83,6 +85,10 @@ function caPieceHtml(p, i) {
 function caRenderPlan() {
   caRenderPlanInfo();
   $("#caGrid").innerHTML = ca.plan.map(caPieceHtml).join("");
+  // Vietnamese lines for a plan made before they existed (or a piece changed since): asked once per plan state
+  const need = ca.pkg && ca.plan.some((p) => p.text && !p.vi);
+  const key = ca.pkg ? `${ca.pkg.title}|${ca.plan.length}|${ca.plan.filter((p) => p.vi).length}` : "";
+  if (need && ca.viAsked !== key) { ca.viAsked = key; api.cast_translate(ca.pkg.title); }
 }
 
 function caRenderPlanInfo() {
@@ -100,8 +106,11 @@ function caRender() {
   const busy = ca.running || state.busy;
   $("#caPrepare").classList.toggle("hidden", ca.running);
   $("#caStart").classList.toggle("hidden", ca.running);
-  $("#caThumb").classList.toggle("hidden", ca.running || ca.mode === "film");
-  $("#caThumb").disabled = busy || !ca.plan.some((p) => p.kind === "thenNow" && p.then && p.now);
+  $("#caThumb").classList.toggle("hidden", ca.running);
+  $("#caThumb").disabled = busy || (ca.mode === "film" ? !ca.plan.some((p) => p.kind === "clip" || p.kind === "still")
+    : !ca.plan.some((p) => p.kind === "thenNow" && p.then && p.now));
+  $("#caThumb").title = ca.mode === "film" ? "Three thumbnails from the film's own scenes: a big face on one side, the package's thumbnail text big on the other"
+    : "Flow draws the actors then & now on the film's set (wings and a halo for those who died), then the title goes on";
   $("#caThumbHand").classList.toggle("hidden", ca.running || ca.mode === "film");
   $("#caThumbHand").disabled = busy || !ca.plan.length;
   $("#caShort").classList.toggle("hidden", ca.running);
@@ -301,7 +310,8 @@ async function caPreview(i) {
   const img = (url, label) => `<div>${url ? `<img src="${esc(url)}" alt="">` : `<div class="ca-hole">No photo yet</div>`}${label ? `<b>${label}</b>` : ""}</div>`;
   $("#caPrevBody").innerHTML = res.kind === "pair" ? img(res.then, "THEN") + img(res.now, "NOW")
     : res.kind === "image" ? img(res.url) : `<div><video src="${esc(res.url)}" controls autoplay muted playsinline></video></div>`;
-  $("#caPrevText").textContent = res.text || "";
+  const vi = (ca.plan[i] || {}).vi;
+  $("#caPrevText").innerHTML = esc(res.text || "") + (vi ? `<span class="ca-vi">VN: ${esc(vi)}</span>` : "");
   $("#caPrevEdit").hidden = !res.editable;
   const v = $("#caPrevBody video");
   if (v) {
@@ -421,6 +431,11 @@ Object.assign(handlers, {
     ca.thumbs = e.thumbs;
     caRenderPlan();
     caFinish("Plan ready — check the pictures, change any you don't like, then render", true);
+  },
+  caVi: (e) => {
+    if (!ca.pkg || e.title !== ca.pkg.title || e.vi.length !== ca.plan.length) return;
+    e.vi.forEach((v, i) => { if (v) ca.plan[i].vi = v; });
+    caRenderPlan();
   },
   caThumb: (e) => {
     ca.out = { what: "thumbnail", path: e.path };

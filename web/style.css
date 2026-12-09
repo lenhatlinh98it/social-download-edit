@@ -857,6 +857,8 @@ input[type="range"] { margin: 0; min-width: 0; }
 .ca-piece .ca-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .ca-piece .ca-btns .btn { flex: 1 1 auto; min-width: 0; }
 .ca-piece .ca-need { color: #9fd0ff; }
+.ca-piece .ca-vi { color: #c8e6a0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ca-prev-text .ca-vi { display: block; margin-top: 6px; color: #c8e6a0; }
 .ca-piece .ca-why { color: #ffd34d; font-size: 12px; }
 .ca-piece.ca-missing { border-color: rgba(255, 90, 90, .7); background: rgba(255, 60, 60, .08); }
 .ca-piece.ca-near { border-color: rgba(255, 200, 60, .75); background: rgba(255, 190, 40, .07); }

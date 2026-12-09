@@ -1,5 +1,5 @@
 # Grabber setup - run via setup.bat (double-click). Safe to run again: it repairs / updates.
-#  1. Python 3.10-3.13 (installs Python 3.12 for the current user via winget if missing)
+#  1. Python 3.10-3.13 (installs Python 3.12 for the current user via winget, or python.org without winget)
 #  2. .venv + pinned packages from requirements.txt
 #  3. Chromium for Playwright (Facebook / Douyin)
 #  4. Portable ffmpeg (LGPL build) and Real-ESRGAN into .\bin
@@ -15,6 +15,9 @@ Set-Location $Root
 $FfmpegUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip'
 $EsrganUrl = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip'
 $WebView2Url ='https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+$PythonUrl = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+# Older Windows 10 PowerShell may default to TLS 1.0, which GitHub and python.org refuse
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $WebView2Key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 
 function Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
@@ -52,12 +55,20 @@ try {
     Step 'Checking Python'
     $py = Find-Python
     if (-not $py) {
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            throw 'Python 3.10-3.13 not found and winget is unavailable. Install Python 3.12 from https://www.python.org/downloads/ and run setup again.'
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            Write-Host '    Installing Python 3.12 (current user)...'
+            Run 'winget' @('install', '-e', '--id', 'Python.Python.3.12', '--scope', 'user',
+                           '--accept-package-agreements', '--accept-source-agreements', '--silent')
+        } else {
+            # Windows 10 without winget: the official installer from python.org, silent, for the current user
+            Write-Host '    winget not found: downloading Python 3.12 from python.org (~27 MB)...'
+            $pyExe = Join-Path $env:TEMP 'python-3.12-amd64.exe'
+            Invoke-WebRequest -Uri $PythonUrl -OutFile $pyExe -UseBasicParsing
+            $p = Start-Process -FilePath $pyExe -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=0',
+                'PrependPath=1', 'Include_launcher=1', 'Include_test=0'
+            Remove-Item $pyExe -Force -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne 0) { throw "Python installer failed (exit code $($p.ExitCode))" }
         }
-        Write-Host '    Installing Python 3.12 (current user)...'
-        Run 'winget' @('install', '-e', '--id', 'Python.Python.3.12', '--scope', 'user',
-                       '--accept-package-agreements', '--accept-source-agreements', '--silent')
         $py = Find-Python
         if (-not $py) { throw 'Python was installed but could not be found. Close this window and run setup again.' }
     }

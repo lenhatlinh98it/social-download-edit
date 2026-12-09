@@ -91,7 +91,7 @@ TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_t
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
                 "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d", "_t3d_render_task": "3d",
-                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast",
+                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast", "_film_thumbnail_task": "cast",
                 "_cast_short_task": "cast"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
@@ -433,6 +433,7 @@ class Api:
         self._latest_engine = None
         self._media = editor.MediaServer()
         self._edit_cancel = threading.Event()
+        self._cast_vi_lock = threading.Lock()
         self._notifier = None
         self._fonts = None
         apply_gemini_web()
@@ -2902,7 +2903,7 @@ class Api:
         elif opts["music"] == "flow":
             music = os.path.join(folder, "music.wav")
         need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
-        if need_voice or need_music:
+        def make(need_voice, need_music):
             root, profile = self._story_profile(opts)
             with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
                 if need_voice:
@@ -2917,12 +2918,22 @@ class Api:
                 if need_music:
                     progress("Making the background music in Flow Music…", 0.25)
                     s.music(opts["musicPrompt"], music)
+        if need_voice or need_music:
+            make(need_voice, need_music)
         with open(pj, "w", encoding="utf-8") as f:
             json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
                        "musicPrompt": opts["musicPrompt"]}, f, ensure_ascii=False, indent=1)
-        progress("Timing the shots on the narration…", 0.3)
-        _, words = self._stick_words(voice, log, opts["lang"])
-        words = whatif.spell_words(words, script, opts["lang"])
+        for attempt in range(3):   # a narration read wrong (a part twice, skipped, a long stop) is read again
+            progress("Timing the shots on the narration…", 0.3)
+            _, heard = self._stick_words(voice, log, opts["lang"])
+            words = whatif.spell_words(heard, script, opts["lang"])
+            problem = toon3d.voice_problem(heard, words, script, opts["lang"])
+            if not problem:
+                break
+            if attempt == 2:
+                raise RuntimeError(f"The narration came out wrong three times ({problem}). Try another voice or reading style.")
+            log(f"The narration is not usable: {problem}. Reading it again.")
+            make(True, False)
         dst = editor.unique_output(folder, safe_name(title, fallback="3D", limit=100))
         root, _ = self._story_profile(opts)
         duration = toon3d.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
@@ -3111,6 +3122,99 @@ class Api:
         progress("Plan ready: check the pictures, change any you don't like, then render", 1)
         self._emit("caPlan", plan=[{k: v for k, v in p.items() if k != "seen"} for p in plan], thumbs=thumbs)
 
+    CAST_VI_CHUNK = 4000  # characters per request: Google's free endpoint takes up to 5000
+
+    @staticmethod
+    def _vi_lines(lines, log):
+        """`lines` in Vietnamese with deep-translator, as the translator tool does: Google (free, no key), then
+        MyMemory if Google fails. Lines go in chunks joined by newlines; a chunk that comes back with another line
+        count is done line by line. None for a line nothing could translate."""
+        from deep_translator import GoogleTranslator, MyMemoryTranslator
+        engines = [("Google", GoogleTranslator(source="en", target="vi")),
+                   ("MyMemory", MyMemoryTranslator(source="en-GB", target="vi-VN"))]
+
+        def call(text):
+            for name, eng in list(engines):
+                if name == "MyMemory" and len(text) > 480:   # MyMemory takes 500 characters a request: go line by line
+                    return None
+                err = None
+                for _ in range(2):
+                    try:
+                        got = eng.translate(text) or ""
+                        if got.upper().startswith("MYMEMORY WARNING"):   # its daily free quota is used up
+                            raise RuntimeError("free quota used up for today")
+                        return got
+                    except Exception as ex:  # noqa: BLE001 - network, quota, a blocked page: try again, then the next
+                        err = ex
+                        time.sleep(1.0)
+                log(f"Vietnamese lines: {name} failed ({str(err).split('.')[0]})"
+                    + (f", using {engines[1][0]}" if len(engines) > 1 else ""))
+                engines.pop(0)
+            return None
+
+        out, chunk = [], []
+        for line in lines + [None]:
+            if line is not None and sum(len(x) + 1 for x in chunk) + len(line) < Api.CAST_VI_CHUNK:
+                chunk.append(" ".join(line.split()))
+                continue
+            if chunk:
+                got = call("\n".join(chunk))
+                parts = [x.strip() for x in (got or "").split("\n")]
+                out += parts if got and len(parts) == len(chunk) else [call(x) for x in chunk]
+            chunk = [" ".join(line.split())] if line is not None else []
+        return out
+
+    def _cast_vi(self, plan, log=lambda _m: None):
+        """Each piece's `vi`: its narration in Vietnamese, shown under the words in the plan. Pieces that have one
+        keep it. True when anything was added."""
+        todo = [p for p in plan if p.get("text") and not p.get("vi")]
+        if not todo:
+            return False
+        got = self._vi_lines([p["text"] for p in todo], log)
+        left = [k for k, line in enumerate(got) if not line]
+        keys = gemini_keys()
+        if left and keys:   # Google and MyMemory both down or out of quota: Gemini, when there is a key
+            log(f"Vietnamese lines: {len(left)} left, asking Gemini")
+            for a in range(0, len(left), 40):
+                part = left[a:a + 40]
+                more = smartcut.translate_lines(keys, [todo[k]["text"] for k in part], "vi", log) or []
+                for k, line in zip(part, more):
+                    got[k] = line
+        added = False
+        for p, line in zip(todo, got):
+            if line:
+                p["vi"] = line
+                added = True
+        if not added:
+            log("Vietnamese lines: no translation service answered")
+        return added
+
+    def cast_translate(self, title):
+        """The plan's Vietnamese lines for a plan made before they existed (or after Change): filled in the
+        background, saved in the project, sent back as caVi."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+
+        def run():
+            try:
+                with self._cast_vi_lock:
+                    plan = self._cast_project(title).get("plan") or []
+                    if not self._cast_vi(plan, lambda m: self._log("warn", "cast", f"{title}: {m}")):
+                        return
+                    # Gemini takes a while: merge into the project as it is now (a Change may have saved meanwhile)
+                    proj = self._cast_project(title)
+                    vi = {(p["t0"], p.get("text")): p["vi"] for p in plan if p.get("vi")}
+                    for p in proj.get("plan") or []:
+                        p.setdefault("vi", vi.get((p["t0"], p.get("text")), ""))
+                        if not p["vi"]:
+                            p.pop("vi")
+                    self._cast_write(self._cast_folder(title), proj)
+                    self._emit("caVi", title=title, vi=[p.get("vi", "") for p in proj["plan"]])
+            except (OSError, ValueError, KeyError) as ex:
+                self._log("error", "cast", f"{title}: Vietnamese lines not made", str(ex))
+        threading.Thread(target=run, daemon=True).start()
+        return {"ok": True}
+
     def cast_change(self, title, index):
         """Another picture for one piece of the plan (the Change button under its preview)."""
         if not cast:
@@ -3282,6 +3386,14 @@ class Api:
         opts = {**self.CAST_DEFAULTS, **(opts or {})}
         self.cast_save(opts)
         try:
+            film = self._cast_project(title)["package"].get("kind") == "film"
+        except (OSError, ValueError, KeyError):
+            return {"ok": False, "error": "Find the scenes and make the plan first."}
+        if film:
+            if not self._run(self._film_thumbnail_task, title):
+                return {"ok": False, "error": "Another task is running."}
+            return {"ok": True}
+        try:
             self._cast_thumbnail_kit(title)
         except (OSError, ValueError, KeyError):
             return {"ok": False, "error": "Find the clips and make the plan first."}
@@ -3377,6 +3489,23 @@ class Api:
             return
         self._cast_thumbnail_finish(title, raw, log)
         progress("Thumbnail ready", 1)
+
+    def _film_thumbnail_task(self, title):
+        """Film tab: thumbnails cut from the film's own scenes in the plan (Phê Phim style), no Flow."""
+        self._edit_cancel.clear()
+        progress, log = self._cast_logger()
+        ffmpeg, _ = self._tools()
+        folder = self._cast_folder(title)
+        proj = self._cast_project(title)
+        progress("Thumbnail: looking for the best faces in the scenes…", None)
+        paths = cast.film_thumbnails(ffmpeg, proj["package"], proj["plan"], self._cast_eyes(), folder,
+                                     os.path.join(folder, "_work", "thumbnail"), proj.get("words"),
+                                     name=safe_name(title, fallback="Film", limit=100))
+        for p in paths:
+            log(f"Thumbnail saved: {os.path.basename(p)}")
+        self._log("success", "cast", f"{title}: {len(paths)} thumbnails made", paths[0])
+        progress(f"{len(paths)} thumbnails ready", 1)
+        self._emit("caThumb", path=paths[0], name=os.path.basename(paths[0]))
 
     def _cast_thumbnail_kit(self, title):
         """What Flow draws the thumbnail from: (work folder, prompt, reference pictures, the people, set picture).

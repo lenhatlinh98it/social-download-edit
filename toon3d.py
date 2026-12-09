@@ -18,6 +18,8 @@ import whatif
 
 FPS = 30
 W, H = 1080, 1920
+RESTART_EVERY = 450   # frames drawn per Chrome before a fresh one
+LOST_JS = "[...document.querySelectorAll('canvas')].some(c => { const g = c.getContext('webgl2') || c.getContext('webgl'); return !!g && g.isContextLost(); })"
 CSP = ("default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
        "img-src data: blob:; font-src 'none'; connect-src 'none'; worker-src blob:")
 # WebGL on the GPU in headless Chrome (without these it falls back to a slow software renderer or none)
@@ -52,6 +54,62 @@ def load_package(text):
     return pkg
 
 
+# ---------- checks ----------
+def voice_problem(heard, words, script, lang="en"):
+    """Why the narration can't be used, or None. `heard`: Whisper's words; `words`: the same spelled as the script.
+    AI Studio sometimes reads a part twice, skips one or stops for a long pause, and the shots then land wrong."""
+    import difflib
+    sw = [whatif._norm(x) for x in whatif.units(script, lang)]
+    hw = [whatif._norm(w[2]) for w in heard]
+    if len(hw) > len(sw) + 8:
+        return f"the voice says {len(hw)} words for a {len(sw)}-word script (a part was read twice)"
+    same = sum(b.size for b in difflib.SequenceMatcher(None, sw, hw, autojunk=False).get_matching_blocks())
+    if same < 0.85 * len(sw):
+        return f"only {same} of the script's {len(sw)} words were heard (a part was skipped)"
+    gap = max((b[0] - a[1] for a, b in zip(words, words[1:])), default=0)
+    if gap > 2.0:
+        return f"a {gap:.1f} s pause in the middle of the voice"
+    return None
+
+
+def _luma(jpg):
+    import cv2
+    import numpy as np
+    im = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_GRAYSCALE)
+    return float(im[: int(im.shape[0] * 0.7)].mean())   # above the captions
+
+
+DARK, LIFT_TO, LIFT_MAX = 42.0, 52.0, 1.35
+
+
+def _measure(page, shots):
+    """{shot id: brightness gain} for shots too dark to read on a phone (the frame mean above the captions)."""
+    lift = {}
+    for s in shots:
+        ls = []
+        for u in (0.25, 0.6, 0.9):
+            page.evaluate("f => toon3d.seek(f)", s["a"] + int(u * (s["b"] - s["a"])))
+            ls.append(_luma(page.screenshot(type="jpeg", quality=70)))
+        m = sum(ls) / len(ls)
+        if m < DARK:
+            lift[str(s["id"])] = round(min(LIFT_MAX, LIFT_TO / max(m, 1.0)), 2)
+    return lift
+
+
+def _notes(page, shots):
+    """The runtime's safe-frame notes, one line per shot: badges it pulled into the frame, and near people it found
+    mostly cut off by the frame's side (left as they are: the package should move them)."""
+    raw = page.evaluate("(window.__t3notes || []).splice(0)")
+    per = {}
+    for r in raw:
+        f, what = r.split("|", 1)
+        s = next((x for x in shots if x["a"] <= int(f) < x["b"]), None)
+        if s:
+            per.setdefault(f"{s['id']} {s['kind']}", set()).add(what)
+    words = {"badge": "badge pulled into the frame", "cut": "a near person is mostly out of the frame"}
+    return [f"shot {k}: {'; '.join(words.get(w, w) for w in sorted(v))}" for k, v in per.items()]
+
+
 # ---------- the drawing page ----------
 def _launch(pw, chrome):
     return pw.chromium.launch(executable_path=chrome, headless=True, chromium_sandbox=True, args=GPU_ARGS)
@@ -80,19 +138,33 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
            on_progress=lambda _v: None, should_cancel=lambda: False, log=lambda _m: None, lang="en"):
     """Draw the whole video and encode it with the voice (and music). `words`: the narration's timed words (spelled
     as the script). Returns the duration."""
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright, Error as PlaywrightError
     work = work or os.path.join(os.path.dirname(dst), "_work")
     os.makedirs(work, exist_ok=True)
     silent = os.path.join(work, "silent.mp4")
     data = {"words": [[w[0], w[1], w[2]] for w in words], "caps": whatif.captions(words, lang), "captions": captions_on}
     errors = []
     with sync_playwright() as pw:
-        browser = _launch(pw, chrome)
+        lift = {}
+
+        def fresh():
+            # dense worlds slowly use up the GPU and Chrome drops the WebGL context: a new browser starts clean,
+            # and seek(f) draws any frame on its own
+            br = _launch(pw, chrome)
+            pg = _page(br, pkg, data, errors)
+            pg.evaluate("l => { window.__t3lift = l; }", lift)
+            return br, pg
+        browser, page = fresh()
         try:
-            page = _page(browser, pkg, data, errors)
             n = page.evaluate("toon3d.frames")
             shots = page.evaluate("toon3d.shots")
             log(f"{len(shots)} shots over {n / FPS:.1f} s")
+            on_progress(0.0)
+            lift.update(_measure(page, shots))
+            page.evaluate("l => { window.__t3lift = l; }", lift)
+            for k, g in lift.items():
+                log(f"Shot {k} is dark: brightened x{g}")
+            fixes = []
             import editor   # the encoder this ffmpeg and this PC have (Quick Sync, NVENC, OpenH264...)
             label, enc_args, pix = editor._encoder_args(ffmpeg, W, H, FPS)
             log(f"Encoding with {label}")
@@ -100,12 +172,36 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
                                    "-i", "-", "-vf", f"format={pix}"] + enc_args + [silent],
                                   stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
-                for f in range(n):
+                f, restarts, since = 0, 0, 0
+                while f < n:
                     if should_cancel():
                         raise Cancelled()
-                    page.evaluate("f => toon3d.seek(f)", f)
+                    if since >= RESTART_EVERY:
+                        fixes += _notes(page, shots)
+                        browser.close()
+                        browser, page = fresh()
+                        since = 0
                     try:
-                        ff.stdin.write(page.screenshot(type="jpeg", quality=92))
+                        page.evaluate("f => toon3d.seek(f)", f)
+                        shot_jpg = page.screenshot(type="jpeg", quality=92)
+                        # a canvas still on the page that lost its context draws nothing (a crossfade layer that
+                        # unmounts drops its own context on purpose, and leaves the page with it)
+                        if page.evaluate(LOST_JS):
+                            raise PlaywrightError("WebGL context lost")
+                    except PlaywrightError as ex:
+                        restarts += 1
+                        if restarts > 20:
+                            raise RuntimeError(f"The 3D page kept crashing at {f / FPS:.1f} s: {str(ex)[:200]}")
+                        log(f"3D page lost at frame {f} ({str(ex)[:80]}), restarting Chrome")
+                        try:
+                            browser.close()
+                        except PlaywrightError:
+                            pass
+                        browser, page = fresh()
+                        since = 0
+                        continue
+                    try:
+                        ff.stdin.write(shot_jpg)
                     except OSError:
                         raise RuntimeError("ffmpeg stopped: " + ff.stderr.read().decode("utf-8", "replace")[-400:])
                     if f % 30 == 0:
@@ -113,6 +209,11 @@ def render(chrome, ffmpeg, pkg, words, dst, voice, music=None, music_volume=0.16
                     if errors:
                         shot = next((s for s in shots if s["a"] <= f < s["b"]), shots[-1])
                         raise RuntimeError(f"Story error at {f / FPS:.1f} s (shot {shot['id']} {shot['kind']}): {errors[0][:300]}")
+                    f += 1
+                    since += 1
+                fixes += _notes(page, shots)
+                for line in sorted(set(fixes)):
+                    log("Safe frame: " + line)
             finally:
                 ff.stdin.close()
                 ff.wait()
@@ -140,7 +241,12 @@ def grid(chrome, pkg, dst, log=print):
         browser = _launch(pw, chrome)
         try:
             page = _page(browser, pkg, {"captions": False}, errors)
-            for s in page.evaluate("toon3d.shots"):
+            shots = page.evaluate("toon3d.shots")
+            lift = _measure(page, shots)   # the grid shows the shots as the video will: dark ones brightened
+            page.evaluate("l => { window.__t3lift = l; }", lift)
+            for k, g in lift.items():
+                log(f"Shot {k} is dark: brightened x{g}")
+            for s in shots:
                 f = s["a"] + int(0.6 * (s["b"] - s["a"]))
                 page.evaluate("f => toon3d.seek(f)", f)
                 im = cv2.imdecode(np.frombuffer(page.screenshot(type="jpeg", quality=85), np.uint8), cv2.IMREAD_COLOR)
@@ -148,6 +254,8 @@ def grid(chrome, pkg, dst, log=print):
                 cv2.putText(im, f"{s['id']} {s['kind']}", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
                 cv2.putText(im, f"{s['id']} {s['kind']}", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
                 tiles.append(im)
+            for line in _notes(page, shots):
+                log("Safe frame: " + line)
             if errors:
                 raise RuntimeError("Story error: " + errors[0][:300])
         finally:

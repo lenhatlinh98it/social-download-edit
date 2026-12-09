@@ -47,7 +47,7 @@ Bản zip đã kèm ffmpeg và không cần license key.
 
 1. Clone repo này.
 2. Bấm đúp **`setup.bat`**. Script sẽ:
-   - cài Python 3.12 (qua winget) nếu máy chưa có Python 3.10–3.13
+   - cài Python 3.12 (qua winget; máy không có winget như Windows 10 thì tải bản cài từ python.org) nếu máy chưa có Python 3.10–3.13
    - tạo `.venv` và cài các thư viện trong `requirements.txt`
    - cài Chromium cho Facebook / Douyin / Instagram
    - tải ffmpeg bản portable vào `bin\`
@@ -56,6 +56,8 @@ Bản zip đã kèm ffmpeg và không cần license key.
 3. Mở **Grabber** từ Desktop, hoặc chạy `run.bat`.
 
 Muốn sửa lỗi hay cập nhật thì chạy lại `setup.bat` bất cứ lúc nào.
+
+Máy không có PowerShell: `setup.bat` tự chuyển sang `setup_cmd.bat`. Bản này làm đủ các bước trên bằng `curl` và `tar` có sẵn trong Windows 10 bản 1803 trở lên.
 
 ### Phần mềm phụ (chỉ cần cho một số chức năng)
 
