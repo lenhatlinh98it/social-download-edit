@@ -219,12 +219,42 @@ $("#caThumbHand").addEventListener("click", async () => {
   caTmShow(res, "Make the picture in Flow from this prompt and these references, or edit one yourself.");
 });
 $("#caShort").addEventListener("click", async () => {
-  const res = await api.cast_short(ca.pkg.title, ca.pkg.short || []);
+  const short = ca.pkg.short && !Array.isArray(ca.pkg.short) ? ca.pkg.short : null;
+  const res = await api.cast_short(ca.pkg.title, short, caOpts());
   if (!res.ok) return toast("error", "Can't make the Short", res.error);
   ca.running = true;
   caStart("Starting the Short…", true);
 });
 $("#caCancel").addEventListener("click", () => api.editor_cancel());
+$("#caViHand").addEventListener("click", async () => {
+  if (!ca.pkg) return;
+  const res = await api.cast_vi_prompt(ca.pkg.title);
+  if (!res.ok) return toast("error", "Can't make the prompt", res.error);
+  $("#caVmWhy").textContent = res.count < res.total ? `${res.count} of ${res.total} lines have no Vietnamese yet.`
+    : `Every line has Vietnamese already: all ${res.total} are here, so you can redo them.`;
+  $("#caVmPrompt").value = res.prompt;
+  $("#caVmResult").value = "";
+  $("#caVm").hidden = false;
+});
+$("#caVmCopy").addEventListener("click", async () => {
+  const box = $("#caVmPrompt");
+  try {
+    await navigator.clipboard.writeText(box.value);
+  } catch {
+    box.select();
+    document.execCommand("copy");
+  }
+  toast("success", "Prompt copied", "Paste it in Gemini, then paste its answer in the box below");
+});
+$("#caVmGemini").addEventListener("click", () => api.open_url("https://gemini.google.com/app"));
+$("#caVmApply").addEventListener("click", async () => {
+  const res = await api.cast_vi_apply(ca.pkg.title, $("#caVmResult").value);
+  if (!res.ok) return toast("error", "Can't apply the lines", res.error);
+  toast("success", `${res.applied} lines applied`, res.left ? `${res.left} lines still have no Vietnamese` : "Every line has Vietnamese now");
+  if (!res.left) $("#caVm").hidden = true;
+  else $("#caViHand").click();   // the prompt for what is left
+});
+$("#caVmClose").addEventListener("click", () => { $("#caVm").hidden = true; });
 $("#caTmCopy").addEventListener("click", async () => {
   const box = $("#caTmPrompt");
   try {

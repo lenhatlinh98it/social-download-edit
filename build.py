@@ -33,6 +33,7 @@ def build():
         "--icon", os.path.join(ROOT, "assets", "icon.ico"),
         "--add-data", f"{os.path.join(ROOT, 'web')}{os.pathsep}web",
         "--add-data", f"{os.path.join(ROOT, 'assets')}{os.pathsep}assets",
+        "--add-data", f"{os.path.join(ROOT, 'subtrans_render.py')}{os.pathsep}.",  # run by the translator's Python
         "--collect-all", "playwright",  # python package + bundled Node driver
         "--distpath", os.path.join(ROOT, "dist"),
         "--workpath", os.path.join(ROOT, "build"),

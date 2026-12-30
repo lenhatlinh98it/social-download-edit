@@ -327,7 +327,7 @@
       <section class="view" id="view-editor" data-mode="edit">
         <div class="ed-bar glass">
           <div class="seg ed-modes" id="edModes">
-            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="t3d" class="owner-only">3D</button><button data-m="cast" class="owner-only">Cast</button><button data-m="film" class="owner-only">Film</button>
+            <button data-m="edit" class="on">Edit</button><button data-m="batch">Batch</button><button data-m="merge">Merge</button><button data-m="smartcut" class="owner-only">Smart cut</button><button data-m="story" class="owner-only">Story</button><button data-m="stickman" class="owner-only">Stickman</button><button data-m="s3d" class="owner-only">2D-3D</button><button data-m="t3d" class="owner-only">3D</button><button data-m="roblox" class="owner-only">Roblox</button><button data-m="news" class="owner-only">News</button><button data-m="military" class="owner-only">Military</button><button data-m="cast" class="owner-only">Cast</button><button data-m="film" class="owner-only">Film</button><button data-m="affiliate" class="owner-only">Affiliate</button><button data-m="watermark" class="owner-only">Watermark</button><button data-m="translate" class="owner-only">Translate</button>
           </div>
           <button class="btn primary sm edit-only" id="edOpen">
             <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -536,6 +536,43 @@
               <button class="btn ghost sm" id="logoAdd" title="A logo, a banner, a background for the top or bottom… (you can pick several)">+ Add image (png, jpg, webp)</button>
             </div>
             <div class="ed-group">
+              <div class="ed-title">Scenes <span class="mono" id="segVal"></span></div>
+              <div class="append-list" id="segList"></div>
+              <div class="ed-actions">
+                <button class="btn ghost sm" id="segSplit" title="Cut the video in two at the playhead">Split here</button>
+                <button class="btn ghost sm" id="segReset" title="Back to one scene: the trim">Reset</button>
+              </div>
+              <div class="ed-hint">Split, then remove the scenes you don't want or move them up. Export joins the kept scenes
+                in this order.</div>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Remove watermark / logo <span class="mono" id="blurVal"></span></div>
+              <div class="append-list" id="blurList"></div>
+              <button class="btn ghost sm" id="blurAdd">+ Mark an area on the source</button>
+              <div class="ed-hint">Drag and resize the red box over the logo on the source. On export the area is filled in
+                from the picture around it. Only remove marks from videos you have the right to edit.</div>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Subtitles <span class="mono" id="subVal"></span></div>
+              <div class="ed-actions">
+                <button class="btn ghost sm" id="subAuto" title="Listen to the speech and write the subtitles (local speech recognition)">From speech</button>
+                <button class="btn ghost sm" id="subVoice" title="Listen to the voiceover instead of the video's own sound">From voice</button>
+                <button class="btn ghost sm" id="subAdd" title="A subtitle line at the playhead">+ Line</button>
+                <button class="btn ghost sm" id="subClear">Clear</button>
+              </div>
+              <div class="sub-list" id="subList"></div>
+              <div class="sliders">
+                <div class="slider-row"><span>Size</span><input type="range" id="subSize" min="3" max="12" step="0.5" value="5.5"><b class="mono" id="subSizeVal">5.5</b></div>
+                <div class="slider-row"><span>Height</span><input type="range" id="subY" min="0" max="100" step="1" value="90"><b class="mono" id="subYVal">90%</b></div>
+                <div class="slider-row"><span>Words</span><input type="range" id="subWords" min="2" max="12" step="1" value="6"><b class="mono" id="subWordsVal">6</b></div>
+              </div>
+              <div class="ed-row">
+                <label>Text <input type="color" id="subColor" value="#ffffff"></label>
+                <label>Outline <input type="color" id="subOutline" value="#000000"></label>
+                <label class="ed-check"><input type="checkbox" id="subBox"> Box</label>
+              </div>
+            </div>
+            <div class="ed-group">
               <div class="ed-title">Speed <span class="mono" id="speedVal">1×</span></div>
               <input type="range" id="speed" min="25" max="400" step="5" value="100">
               <div class="chips" id="speedChips">
@@ -569,11 +606,45 @@
                 <div class="slider-row"><span>Fade in</span><input type="range" id="fadeIn" min="0" max="3" step="0.1" value="0"><b class="mono" id="fadeInVal">0s</b></div>
                 <div class="slider-row"><span>Fade out</span><input type="range" id="fadeOut" min="0" max="3" step="0.1" value="0"><b class="mono" id="fadeOutVal">0s</b></div>
               </div>
+              <div class="ed-title sub">Clean up &amp; EQ</div>
+              <div class="sliders">
+                <div class="slider-row" title="Reduces steady background noise (hiss, hum, wind) in the original audio"><span>Noise</span><input type="range" id="aDenoise" min="0" max="100" step="5" value="0"><b class="mono" id="aDenoiseVal">Off</b></div>
+                <div class="slider-row"><span>Bass</span><input type="range" id="aBass" min="-12" max="12" step="1" value="0"><b class="mono" id="aBassVal">0 dB</b></div>
+                <div class="slider-row"><span>Mid</span><input type="range" id="aMid" min="-12" max="12" step="1" value="0"><b class="mono" id="aMidVal">0 dB</b></div>
+                <div class="slider-row"><span>Treble</span><input type="range" id="aTreble" min="-12" max="12" step="1" value="0"><b class="mono" id="aTrebleVal">0 dB</b></div>
+              </div>
+              <label class="ed-check" title="Evens out the loudness to -14 LUFS, the level YouTube and TikTok play at"><input type="checkbox" id="aNormalize"> Normalize loudness (−14 LUFS)</label>
+              <div class="ed-hint">Noise reduction and EQ are heard on export only.</div>
             </div>
             <div class="ed-group">
-              <div class="ed-title">Join clips at the end <span class="mono" id="appendVal"></span></div>
+              <div class="ed-title">Voiceover &amp; sound effects <span class="mono" id="trackVal"></span></div>
+              <div class="append-list" id="trackList"></div>
+              <div class="ed-actions">
+                <button class="btn ghost sm" id="trackVoice" title="A voiceover file (wav, mp3…), placed at the playhead">+ Voiceover file</button>
+                <button class="btn ghost sm" id="trackSfx" title="A sound effect, placed at the playhead">+ Sound effect</button>
+              </div>
+              <details class="ed-more" id="ttsBox">
+                <summary>Read a text in AI Studio</summary>
+                <textarea id="ttsText" rows="4" placeholder="The words of the voiceover…"></textarea>
+                <label class="ed-field">Voice<input id="ttsVoice" placeholder="Riko" spellcheck="false"></label>
+                <label class="ed-field">Reading style<input id="ttsStyle" placeholder="Fast, lively narrator" spellcheck="false"></label>
+                <button class="btn ghost sm" id="ttsGo">Make the voiceover</button>
+                <div class="ed-hint">Uses the Chrome profile chosen in the Cast tab. The voice is placed at the playhead.</div>
+              </details>
+              <label class="ed-check" title="The original sound and the music dip while the voiceover speaks"><input type="checkbox" id="aDuck" checked> Lower the other sound under the voice</label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Intro · before the video <span class="mono" id="prependVal"></span></div>
+              <div class="append-list" id="prependList"></div>
+              <button class="btn ghost sm" id="prependAdd">+ Add intro (video or picture)</button>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Outro · clips at the end <span class="mono" id="appendVal"></span></div>
               <div class="append-list" id="appendList"></div>
-              <button class="btn ghost sm" id="appendAdd" title="Each video in the queue keeps its own clips">+ Add clips at the end</button>
+              <button class="btn ghost sm" id="appendAdd" title="Each video in the queue keeps its own clips">+ Add clips at the end (video or picture)</button>
+              <div class="sliders">
+                <div class="slider-row" title="How long an intro or outro picture shows"><span>Picture</span><input type="range" id="imgSec" min="1" max="10" step="0.5" value="3"><b class="mono" id="imgSecVal">3s</b></div>
+              </div>
               <div class="ed-hint">The preview plays this video only. On export: its trim, crop and zoom first, then the clips
                 fitted into its frame, then color, texts, logo, music and speed over the whole video.</div>
             </div>
@@ -581,6 +652,18 @@
               <div class="ed-title">Export</div>
               <label class="ed-field">File name<input id="edOutName" spellcheck="false"></label>
               <label class="ed-check"><input type="checkbox" id="edStrip" checked> Remove metadata (source, encoder, comments…)</label>
+              <details class="ed-more" id="edInfoBox">
+                <summary>Video info &amp; metadata</summary>
+                <div class="ed-info mono" id="edInfo"></div>
+              </details>
+              <div class="ed-grid2">
+                <label class="ed-field">Codec<select id="oCodec"><option value="h264" title="Plays everywhere">H.264</option><option value="hevc" title="Smaller files">HEVC</option><option value="av1" title="Smallest files">AV1</option></select></label>
+                <label class="ed-field">Resolution<select id="oHeight"><option value="0">Same</option><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select></label>
+                <label class="ed-field">Frame rate<select id="oFps"><option value="0">Same</option><option value="24">24</option><option value="25">25</option><option value="30">30</option><option value="50">50</option><option value="60">60</option></select></label>
+                <label class="ed-field">Video bitrate<select id="oBitrate"><option value="0">Auto</option><option value="2500">2.5 Mbps</option><option value="5000">5 Mbps</option><option value="8000">8 Mbps</option><option value="12000">12 Mbps</option><option value="20000">20 Mbps</option></select></label>
+                <label class="ed-field" title="Re-encode quality when the video bitrate is Auto. Lower = sharper and bigger file. Any export is re-encoded, so the file's MD5/SHA always changes">Quality (CRF)<select id="oCrf"><option value="0">Auto</option><option value="16">16 · best</option><option value="18">18</option><option value="20">20</option><option value="22">22</option><option value="24">24</option><option value="26">26</option><option value="28">28</option><option value="30">30</option><option value="33">33 · small</option></select></label>
+                <label class="ed-field">Audio bitrate<select id="oAbr"><option value="128">128 kbps</option><option value="192" selected>192 kbps</option><option value="256">256 kbps</option><option value="320">320 kbps</option></select></label>
+              </div>
               <div class="ed-encoder mono" id="edEncoder">Encoder: —</div>
               <div class="track" id="edTrack"><div class="fill" id="edFill"></div></div>
               <div class="ed-status" id="edStatus">Ready</div>
@@ -593,6 +676,7 @@
               </div>
               <div class="ed-done" id="edDone" hidden>
                 <div class="ed-done-name mono" id="edDoneName"></div>
+                <div class="ed-qc" id="edQc"></div>
                 <div class="ed-actions">
                   <button class="btn primary sm" id="edPostTT"><svg viewBox="0 0 24 24"><path d="M3.4 20.4l17.4-7.5a1 1 0 0 0 0-1.8L3.4 3.6a.99.99 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>Post to TikTok</button>
                   <button class="btn ghost sm" id="edShowFile">Show file</button>
@@ -1125,6 +1209,314 @@
           </aside>
         </div>
 
+        <div class="ed-body rb-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="rbInfo"></span></div>
+              <div class="ed-actions st-plan-row">
+                <textarea id="rbPkg" rows="2" spellcheck="false" placeholder="Paste a Roblox script package from Claude (JSON: the narration, voice, music, cast and shots)"></textarea>
+                <button class="btn ghost sm" id="rbPkgUse">Use package</button>
+                <button class="btn ghost sm" id="rbPkgOpen">Open file…</button>
+              </div>
+              <span class="muted st-hint">Blocky characters in a 3D town (In this town… stories), drawn on the GPU. Each shot starts on its cue words, so keep the wording as it is (fixing a typo is fine).</span>
+              <input id="rbTitle" placeholder="Title of the video" spellcheck="false">
+              <textarea id="rbScript" rows="4" placeholder="The narration, word for word (from the package)"></textarea>
+              <div class="file-list" id="rbShots"></div>
+            </div>
+            <div class="sc-log mono" id="rbLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice (AI Studio)</div>
+              <label class="ed-field">Chrome profile signed in to Google<select id="rbProfile"></select></label>
+              <label class="ed-field">Voice<input id="rbVoice" list="stVoices" spellcheck="false"></label>
+              <label class="ed-field">How it reads<textarea id="rbVoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="rbMusic"><button data-v="none" class="on">None</button><button data-v="flow">Make in Flow Music</button><button data-v="file">My file</button></div>
+              <textarea id="rbMusicPrompt" rows="3"></textarea>
+              <button class="btn ghost sm" id="rbMusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="rbMusicName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <label class="ed-check"><input type="checkbox" id="rbCaptions" checked> Captions — one word at a time, mid frame</label>
+              <span class="muted st-hint">Fast: a 1-minute video draws in 2–3 minutes.</span>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="rbTrack"><div class="fill" id="rbFill"></div></div>
+              <div class="ed-status" id="rbStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="rbStart">2 · Render video</button>
+                <button class="btn danger hidden" id="rbCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="rbDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="rbEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="rbPost">Post to TikTok</button>
+                  <button class="btn ghost sm" id="rbShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="ed-body nw-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div><span class="muted" id="nwInfo"></span></div>
+              <div class="ed-actions st-plan-row">
+                <textarea id="nwPkg" rows="2" spellcheck="false" placeholder="Paste a News package from Claude (JSON: the narration, voice, title bar and shots with their pictures and clips)"></textarea>
+                <button class="btn ghost sm" id="nwPkgUse">Use package</button>
+                <button class="btn ghost sm" id="nwPkgOpen">Open file…</button>
+              </div>
+              <span class="muted st-hint">A true, odd story about a real person: real pictures and meme clips in a card on paper, big captions lit word by word, a title bar that fills as it plays. Each shot starts on its cue words, so keep the wording as it is.</span>
+              <input id="nwTitle" placeholder="Title of the video" spellcheck="false">
+              <textarea id="nwScript" rows="4" placeholder="The narration, word for word (from the package)"></textarea>
+              <div class="file-list" id="nwShots"></div>
+            </div>
+            <div class="sc-log mono" id="nwLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice</div>
+              <label class="ed-field">Voice (NamMinh / HoaiMy: Edge, no sign-in; other names: AI Studio)<input id="nwVoice" list="nwVoices" spellcheck="false"></label>
+              <datalist id="nwVoices"><option value="NamMinh"><option value="HoaiMy"><option value="Mako"><option value="Riko"><option value="Sami"><option value="Enzo"></datalist>
+              <label class="ed-field">Edge speed / pitch<span style="display:flex;gap:6px"><input id="nwVoiceRate" spellcheck="false" placeholder="+20%"><input id="nwVoicePitch" spellcheck="false" placeholder="-4Hz"></span></label>
+              <label class="ed-field">Chrome profile signed in to Google (AI Studio voices, Flow Music)<select id="nwProfile"></select></label>
+              <label class="ed-field">How it reads (AI Studio)<textarea id="nwVoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="nwMusic"><button data-v="none" class="on">None</button><button data-v="flow">Make in Flow Music</button><button data-v="file">My file</button></div>
+              <textarea id="nwMusicPrompt" rows="3"></textarea>
+              <button class="btn ghost sm" id="nwMusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="nwMusicName"></span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <label class="ed-field">Watermark (your channel name)<input id="nwWatermark" spellcheck="false" placeholder="Left empty: the package's, or none"></label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="nwTrack"><div class="fill" id="nwFill"></div></div>
+              <div class="ed-status" id="nwStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="nwStart">2 · Render video</button>
+                <button class="btn danger hidden" id="nwCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="nwDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="nwEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="nwPost">Post to TikTok</button>
+                  <button class="btn ghost sm" id="nwShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="ed-body ml-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Script</b><div class="ed-spacer"></div>
+                <select id="mlProjects" title="Open a project planned before"></select></div>
+              <input id="mlTitle" placeholder="Title of the video (e.g. Corduroy Roads: How Logs Beat the Mud)" spellcheck="false">
+              <textarea id="mlScript" rows="9" spellcheck="false" placeholder="The narration, with [tags] where things change on screen. Ask Claude for a Military script, or use Script prompt to have any AI write one."></textarea>
+              <details class="ml-help"><summary class="muted">Tags</summary><div class="muted st-hint mono">
+                [footage: corduroy road, military roads] — what to look for on archive.org from here on (comma = alternatives)<br>
+                [label: LOCAL MATERIALS | small line] · [alert: NOT UNIVERSAL] — a title plate (white / red)<br>
+                [quote: US ARMY FM 5-10 · 1943 | the line from the document] — a quoted document card<br>
+                [split: LEFT | RIGHT | WHAT DIFFERS] — two films side by side for the sentence<br>
+                [title: CORDUROY ROADS | logs against the mud] — a big title · [clip: gov.dod.dimoc.29327 @ 7:30] — this exact film and time</div></details>
+              <div class="ed-actions st-plan-row">
+                <input id="mlTopic" placeholder="Topic for the script prompt (e.g. why the Ledo Road took 2 years)" spellcheck="false">
+                <button class="btn ghost sm" id="mlPrompt">Copy script prompt</button>
+                <button class="btn primary sm" id="mlPlan">1 · Plan</button>
+              </div>
+              <span class="muted st-hint">Footage: US government films on archive.org (public domain); each shot shows its source line. Check every shot: Another picks the next moment, the search box finds other films, My file uses your own clip or picture.</span>
+              <div class="file-list" id="mlShots"></div>
+            </div>
+            <div class="sc-log mono" id="mlLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Voice (Edge, no sign-in)</div>
+              <label class="ed-field">Voice<select id="mlVoice"></select></label>
+              <label class="ed-field">Speed / pitch<span style="display:flex;gap:6px"><input id="mlRate" spellcheck="false" placeholder="+0%"><input id="mlPitch" spellcheck="false" placeholder="+0Hz"></span></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Music</div>
+              <div class="chips" id="mlMusic"><button data-v="none" class="on">None</button><button data-v="file">My file</button></div>
+              <button class="btn ghost sm" id="mlMusicPick">Choose music file…</button>
+              <span class="muted mono st-hint" id="mlMusicName"></span>
+              <label class="ed-field" id="mlVolBox">Music volume<input id="mlVolume" type="range" min="0.03" max="0.4" step="0.01"></label>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Look</div>
+              <label class="ed-check"><input type="checkbox" id="mlBw"> Black and white</label>
+              <label class="ed-check"><input type="checkbox" id="mlLook"> Old film (grain, flicker, vignette)</label>
+              <label class="ed-check"><input type="checkbox" id="mlSubs"> Subtitles</label>
+              <label class="ed-field">Channel name (top right)<input id="mlWatermark" spellcheck="false" placeholder="Left empty: none"></label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="mlTrack"><div class="fill" id="mlFill"></div></div>
+              <div class="ed-status" id="mlStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn primary" id="mlStart">2 · Render video</button>
+                <button class="btn danger hidden" id="mlCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="mlDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="mlEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="mlShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="ed-body wm-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow" id="wmCard">
+              <div class="list-head"><b>Pictures and videos</b><span class="muted" id="wmCount"></span><div class="ed-spacer"></div>
+                <button class="btn ghost sm" id="wmClear">Clear</button>
+                <button class="btn sm" id="wmAdd">Add files…</button></div>
+              <div class="file-list wm-files" id="wmFiles"></div>
+              <div class="list-head"><b>Watermark boxes</b><span class="muted" id="wmBoxInfo"></span><div class="ed-spacer"></div>
+                <button class="btn ghost sm" id="wmBoxUndo">Remove last box</button>
+                <button class="btn ghost sm" id="wmBoxAll" title="Use the boxes of this file for every file in the list">Use for all files</button></div>
+              <div class="wm-stage" id="wmStage"><img id="wmImg" alt=""><div class="wm-boxes" id="wmBoxes"></div></div>
+              <span class="muted st-hint">Drag over the watermark to draw a box (draw several for several marks). Keep the box close to the mark. On a video, a still watermark is found inside the box and filled with real pixels from frames where the camera has moved; where it never moved, the box is painted over.</span>
+            </div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Remove</div>
+              <label class="ed-check"><input type="checkbox" id="wmAuto" checked> Find the Gemini sparkle (Flow / Veo) by itself</label>
+              <span class="muted st-hint">The result is saved next to each file as “… (no watermark)”.</span>
+              <div class="ed-actions">
+                <button class="btn primary" id="wmStart">Remove watermark</button>
+                <button class="btn ghost hidden" id="wmCancel">Stop</button>
+              </div>
+              <span class="muted st-hint" id="wmStatus"></span>
+            </div>
+          </aside>
+        </div>
+        <div class="ed-body tr-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow" id="trCard">
+              <div class="list-head"><b>Captions</b><span class="muted" id="trCount"></span><div class="ed-spacer"></div>
+                <button class="btn ghost sm" id="trAll">Tick all</button>
+                <button class="btn ghost sm" id="trNone">Untick all</button></div>
+              <div class="tr-grid">
+                <div class="file-list tr-list" id="trList"></div>
+                <div class="tr-stage"><img id="trImg" alt=""><span class="muted st-hint" id="trImgHint"></span></div>
+              </div>
+              <span class="muted st-hint">Click a caption to preview that moment. Text printed on the product (single characters, flashes) starts unticked. Edit the Vietnamese line before rendering: machine translation is stiff.</span>
+            </div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Video</div>
+              <button class="btn ghost" id="trOpen">Open video…</button>
+              <span class="muted st-hint" id="trName">No video. Open or drop a Douyin video with Chinese captions.</span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Translate</div>
+              <span class="muted st-hint">Runs the translator project (E:\projects\translator): finds the Chinese captions, times them and translates them to Vietnamese. About 3 minutes for a 20 s video.</span>
+              <div class="ed-actions">
+                <button class="btn ghost" id="trAnalyze">Find &amp; translate captions</button>
+              </div>
+              <span class="muted st-hint">The result is saved next to the video as “… (phu de Viet).mp4”.</span>
+              <div class="ed-actions">
+                <button class="btn primary" id="trRender">Render</button>
+                <button class="btn ghost hidden" id="trCancel">Stop</button>
+              </div>
+              <button class="btn ghost sm hidden" id="trShow">Show the result</button>
+              <span class="muted st-hint" id="trStatus"></span>
+            </div>
+          </aside>
+        </div>
+        <div class="ed-body af-only owner-only">
+          <div class="ed-stage glass list-stage st-stage">
+            <div class="st-card st-grow">
+              <div class="list-head"><b>1 · Product</b><div class="ed-spacer"></div><span class="muted" id="afInfo"></span></div>
+              <div class="ed-actions st-plan-row">
+                <input id="afUrl" placeholder="TikTok Shop product link (shop.tiktok.com/…/pdp/…)" spellcheck="false">
+                <button class="btn ghost sm" id="afFetch">Fetch</button>
+                <button class="btn ghost sm" id="afFile" title="A product page saved in Chrome with Ctrl+S">Open saved page…</button>
+              </div>
+              <span class="muted st-hint">TikTok blocks the link often: open the product in Chrome, press Ctrl+S, then pick the .html file here (or drop it on this card).</span>
+              <div class="af-product muted" id="afProduct"></div>
+              <span class="muted st-hint">Tick up to 3 photos for Flow to copy the product from — the first ticked one sets its colour.</span>
+              <div class="af-images" id="afImages"></div>
+              <div class="ed-actions af-look"><button class="btn primary sm" id="afLookAdd">Add to lookbook</button><span class="muted st-hint">Open the next product's saved page, tick its photos, add it — 2 to 6 outfits.</span></div>
+            </div>
+            <div class="st-card st-grow af-look">
+              <div class="list-head"><b>2 · Lookbook</b><div class="ed-spacer"></div><span class="muted" id="afLookInfo"></span><button class="btn primary sm" id="afLookRef" title="As in the tutorial: Gemini reads a reference video and writes each outfit's Veo prompt and on-screen text">1 · From the reference video…</button><button class="btn ghost sm" id="afLookFiles" title="Pick several product pages saved with Ctrl+S (or drop them here)">Add saved pages…</button><button class="btn ghost sm" id="afLookNew">New lookbook</button></div>
+              <span class="muted st-hint">Pick (or drop) several saved product pages at once: each becomes one outfit, in the order shown. Change a product's photos by opening it above and adding it again.</span>
+              <label class="ed-field">Question for Gemini (step 1: it runs in the Chrome profile on the right, the chat stays open there to check)<textarea id="afLookAsk" rows="2" spellcheck="false"></textarea></label>
+              <div id="afLookItems"></div>
+              <div class="list-head"><b>Scenes</b><span class="muted">&nbsp;· from the reference video, in order: each scene is one Veo clip that goes on from where the one before is cut (Flow dresses that frame in the outfit you pick), so the moves run on like one dance; the first starts on the model photo as it is. New clip on a scene makes the scenes after it again too</span></div>
+              <div id="afLookScenes"></div>
+              <label class="ed-field">Hook on screen (a blank line moves to the next outfit, "-" = no text on that outfit; the first line of each part is yellow)<textarea id="afLookHook" rows="4" spellcheck="false"></textarea></label>
+              <div class="af-look-row">
+                <label class="ed-field">Seconds per scene (without a reference)<input id="afLookSec" type="number" min="2" max="6" step="0.5"></label>
+                <label class="ed-field af-look-music">Music (Flow Music prompt; empty = no music)<textarea id="afLookMusic" rows="2" spellcheck="false"></textarea></label>
+              </div>
+            </div>
+            <div class="st-card st-grow af-single">
+              <div class="list-head"><b>2 · Script</b><div class="ed-spacer"></div><button class="btn ghost sm" id="afRef" title="Gemini splits a reference video into scenes and lines">From a reference video…</button><button class="btn ghost sm" id="afReset">Default script</button></div>
+              <label class="ed-field af-pov">Where it is filmed (the POV photo's setting)<input id="afSetting" spellcheck="false"></label>
+              <div id="afScenes"></div>
+            </div>
+            <div class="st-card st-grow af-single">
+              <div class="list-head"><b>3 · Clips</b><div class="ed-spacer"></div><span class="muted" id="afClipsHint"></span></div>
+              <div class="af-clips" id="afClips"></div>
+            </div>
+            <div class="sc-log mono" id="afLog"></div>
+          </div>
+          <aside class="ed-side glass">
+            <div class="ed-group">
+              <div class="ed-title">Flow / AI Studio</div>
+              <label class="ed-field">Chrome profile signed in to Google<select id="afProfile"></select></label>
+              <span class="muted st-hint">Veo 3.1 Lite, 9:16, 10 credits a clip (30 for a 3-clip video).</span>
+            </div>
+            <div class="ed-group">
+              <div class="ed-title">Style</div>
+              <div class="chips" id="afStyle"><button data-v="model" class="on">Your model (mirror selfie)</button><button data-v="pov">POV hands</button><button data-v="lookbook">Lookbook (several products)</button></div>
+              <div class="af-model">
+                <div class="af-model-pic" id="afModelPic">No photo yet</div>
+                <button class="btn ghost sm" id="afModelPick">Choose model photo…</button>
+                <span class="muted st-hint">Your model, 9:16, full body (a mirror selfie with the phone over her face, or facing the camera). Flow dresses her in each product; the video is 1080p with Flow's sparkle removed.</span>
+              </div>
+            </div>
+            <div class="ed-group af-single">
+              <div class="ed-title">Voice</div>
+              <div class="chips" id="afVoiceMode"><button data-v="google" class="on">Google (AI Studio)</button><button data-v="veo">Veo's own</button></div>
+              <label class="ed-field af-google">Voice<input id="afVoice" list="stVoices" spellcheck="false"></label>
+              <label class="ed-field af-google">How it reads<textarea id="afVoiceStyle" rows="3"></textarea></label>
+            </div>
+            <div class="ed-group">
+              <div class="track" id="afTrack"><div class="fill" id="afFill"></div></div>
+              <div class="ed-status" id="afStatus">Ready</div>
+              <div class="ed-actions">
+                <button class="btn ghost" id="afPhotos" title="Flow dresses the model in each product - check the photos before Veo spends credits">3 · Dress the model</button>
+                <button class="btn primary" id="afStart">4 · Generate video</button>
+                <button class="btn danger hidden" id="afCancel">Cancel</button>
+              </div>
+              <div class="ed-done" id="afDone" hidden>
+                <div class="ed-actions">
+                  <button class="btn primary sm" id="afEdit">Open in Editor</button>
+                  <button class="btn ghost sm" id="afPost">Post to TikTok</button>
+                  <button class="btn ghost sm" id="afShow">Show file</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
         <div class="ed-body ca-only owner-only">
           <div class="ed-stage glass list-stage st-stage">
             <div class="st-card st-grow">
@@ -1138,7 +1530,8 @@
               <div class="ca-cast" id="caCast"></div>
             </div>
             <div class="st-card st-grow" id="caPlanCard" hidden>
-              <div class="list-head"><b>Plan</b><div class="ed-spacer"></div><span class="muted" id="caPlanInfo"></span></div>
+              <div class="list-head"><b>Plan</b><div class="ed-spacer"></div><span class="muted" id="caPlanInfo"></span>
+                <button class="btn ghost sm" id="caViHand" title="Copy a prompt with the lines to Gemini yourself, then paste its answer back">Translate by hand</button></div>
               <span class="muted st-hint">Every picture shows what its words say (blue: what it must show). Change picks another that fits; red pieces had no matching picture — choose your own file with My file. Nothing is rendered until step 3.</span>
               <div class="ca-grid" id="caGrid"></div>
             </div>
@@ -1163,7 +1556,7 @@
                 <button class="btn primary" id="caStart">3 · Render video</button>
                 <button class="btn ghost" id="caThumb" title="Flow draws the actors then &amp; now on the film's set (wings and a halo for those who died), then the title goes on">Thumbnail</button>
                 <button class="btn ghost" id="caThumbHand" title="Make the thumbnail in Flow yourself: the prompt and reference pictures, and a box to drop your picture in (its watermark is removed and the title goes on)">By hand</button>
-                <button class="btn ghost" id="caShort" title="A vertical Short of the package's best lines (its &quot;short&quot; list), cut from the rendered video, with captions">Short</button>
+                <button class="btn ghost" id="caShort" title="A vertical then &amp; now Short: a spoken hook, then every actor in the film and today, with their ages">Short</button>
                 <button class="btn danger hidden" id="caCancel">Cancel</button>
               </div>
               <div class="ed-done" id="caDone" hidden>
@@ -1338,6 +1731,26 @@
     </div>
   </div>
 
+  <div class="modal" id="caVm" hidden>
+    <div class="modal-card glass ca-tm-card">
+      <h3>Translate the lines by hand</h3>
+      <p class="muted" id="caVmWhy"></p>
+      <ol class="muted ca-tm-steps">
+        <li>Copy the prompt and paste it in Gemini (or any chat).</li>
+        <li>Copy Gemini's whole answer and paste it in the box below.</li>
+        <li>Click <b>Apply</b>: each line goes under its piece and is saved in the project.</li>
+      </ol>
+      <textarea id="caVmPrompt" class="ca-tm-prompt" readonly rows="8"></textarea>
+      <textarea id="caVmResult" class="ca-tm-prompt" rows="8" placeholder="Paste Gemini's answer here ([12] … one line each)"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="caVmCopy">Copy prompt</button>
+        <button type="button" class="btn ghost" id="caVmGemini">Open Gemini</button>
+        <button type="button" class="btn primary" id="caVmApply">Apply</button>
+        <button type="button" class="btn ghost" id="caVmClose">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal" id="caPrev" hidden>
     <div class="modal-card glass ca-prev-card">
       <div id="caPrevBody" class="ca-prev-body"></div>
@@ -1419,6 +1832,7 @@
 
   <script src="app.js"></script>
   <script src="editor.js"></script>
+  <script src="edplus.js"></script>
   <script src="batch.js"></script>
   <script src="research.js"></script>
   <script src="keys.js"></script>
@@ -1428,7 +1842,13 @@
   <script src="stickman.js"></script>
   <script src="s3d.js"></script>
   <script src="t3d.js"></script>
+  <script src="rbx.js"></script>
+  <script src="news.js"></script>
+  <script src="mil.js"></script>
   <script src="cast.js"></script>
+  <script src="aff.js"></script>
+  <script src="wm.js"></script>
+  <script src="tr.js"></script>
   <script src="sync.js"></script>
 </body>
 </html>

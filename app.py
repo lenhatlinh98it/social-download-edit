@@ -1,6 +1,8 @@
 """Shorts / Reels downloader - pywebview desktop app (HTML/CSS UI) on top of yt-dlp + Playwright."""
+import concurrent.futures
 import ctypes
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -49,9 +51,17 @@ try:  # owner edition only (OpenCV; drives Google Flow / AI Studio in a Chrome p
     import stock
     import story
     import cast
+    import castshort
     import toon3d
+    import roblox
+    import affiliate
+    import news
+    import military
+    import watermark
+    import subtrans
 except ImportError:
-    labs = whatif = stickman = stock = story = cast = toon3d = None
+    labs = whatif = stickman = stock = story = cast = castshort = toon3d = roblox = affiliate = news = military = None
+    watermark = subtrans = None
 try:  # owner edition only (needs the cryptography package)
     import sync
 except ImportError:
@@ -85,21 +95,25 @@ OWNER = edition.EDITION == "owner"
 LOG_MAX_BYTES = 2_000_000
 LOG_EVENTS = {"list", "done", "editDone", "batchDone", "queueDone", "stripDone", "mergeDone", "fbExpired",
               "dyLoginRequired", "igLoginRequired"}
-TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_task": "editor", "_batch_task": "editor",
+TASK_SOURCES = {"_fetch_task": "fetch", "_download_task": "download", "_export_task": "editor",
+                "_editor_voice_task": "editor", "_editor_transcribe_task": "editor", "_batch_task": "editor",
                 "_merge_task": "editor", "_strip_task": "editor", "_export_many_task": "editor",
                 "_tt_post_task": "tiktok", "_tt_post_many_task": "tiktok", "_smartcut_task": "smartcut",
                 "_story_character_task": "story", "_story_plan_task": "story",
                 "_stick_plan_task": "stickman", "_stick_render_task": "stickman", "_stick_character_task": "stickman",
                 "_stick_paint_task": "stickman", "_s3d_render_task": "2d3d", "_t3d_render_task": "3d",
-                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_thumbnail_task": "cast", "_film_thumbnail_task": "cast",
-                "_cast_short_task": "cast"}
+                "_cast_prepare_task": "cast", "_cast_render_task": "cast", "_cast_split_thumbnail_task": "cast", "_film_thumbnail_task": "cast",
+                "_cast_short_task": "cast", "_mil_plan_task": "military", "_mil_render_task": "military",
+                "_wm_task": "watermark", "_tr_analyze_task": "translate", "_tr_render_task": "translate"}
 # tasks that drive Chrome Portable: they take turns with the story queue's Chrome step (one Chrome, one task at a time)
 CHROME_TASKS = {"_tt_post_task", "_tt_post_many_task", "_story_character_task", "_stick_render_task",
-                "_stick_character_task", "_s3d_render_task", "_t3d_render_task", "_cast_prepare_task", "_cast_thumbnail_task"}
+                "_stick_character_task", "_s3d_render_task", "_t3d_render_task", "_cast_prepare_task",
+                "_cast_short_task", "_editor_voice_task"}
 CAST_TTS_TABS = 3  # AI Studio tabs reading a Cast narration at the same time
 DROP_KINDS = {**dict.fromkeys((".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"), "video"),
               **dict.fromkeys((".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"), "audio"),
-              **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image")}
+              **dict.fromkeys((".png", ".jpg", ".jpeg", ".webp"), "image"),
+              **dict.fromkeys((".html", ".htm"), "page")}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "shorts")
 PARALLEL_DOWNLOADS = 3
 FINAL_EXTS = (".mp4", ".webm", ".mkv")
@@ -2757,8 +2771,10 @@ class Api:
         except (OSError, ValueError):
             old = {}
         voice = os.path.join(folder, "voice.wav")
+        edge = opts["voice"] in news.EDGE_VOICES
         need_voice = (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
-                      or old.get("voiceStyle") != opts["voiceStyle"])
+                      or old.get("voiceStyle") != opts["voiceStyle"] or old.get("voiceRate") != opts["voiceRate"]
+                      or old.get("voicePitch") != opts["voicePitch"])
         music = None
         if opts["music"] == "file":
             music = os.path.join(folder, "music" + os.path.splitext(opts["musicFile"])[1].lower())
@@ -2904,6 +2920,13 @@ class Api:
             music = os.path.join(folder, "music.wav")
         need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
         def make(need_voice, need_music):
+            if need_voice and edge:
+                progress(f"Narrating with the Edge voice {opts['voice']}…", 0.05)
+                news.edge_voice(ffmpeg, " ".join(story._sentences(script)), voice, opts["voice"], opts["voiceRate"],
+                                opts["voicePitch"], log, cancel)
+                need_voice = False
+            if not (need_voice or need_music):
+                return
             root, profile = self._story_profile(opts)
             with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
                 if need_voice:
@@ -2943,6 +2966,1398 @@ class Api:
         self._log("success", "3d", f"{title}: {duration:.0f} s video made", dst)
         self._notify("3D video finished", f"{title} ({duration:.0f} s)")
         self._emit("t3Done", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- Roblox: blocky "In this town..." stories in a 3D town (roblox.py) ----------
+    RBX_DEFAULTS = {"profile": "", "voice": "Mako", "voiceStyle": "Fast, playful storyteller for a viral 'In this town' "
+                    "cartoon short: upbeat and punchy, a little dramatic on the twist, short pauses only, never slow.",
+                    "music": "none", "musicPrompt": "Instrumental only, no vocals. Playful, quirky background music for a "
+                    "blocky cartoon short, light pizzicato and soft drums, building toward the twist. Clean mix.",
+                    "musicFile": "", "captions": True, "lang": "en"}
+
+    def _rbx_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Roblox")
+
+    def rbx_state(self):
+        if not roblox:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.RBX_DEFAULTS, **(s.get("rbx") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root)}
+
+    def rbx_save(self, opts):
+        save_setting("rbx", {**self.RBX_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.RBX_DEFAULTS}})
+        return {"ok": True}
+
+    def rbx_package(self, text):
+        """A Roblox script package pasted or opened in the Roblox tab (written by Claude: narration, cast, shots)."""
+        if not roblox:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            pkg = roblox.load_package(text)
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        self._rbx_pkg = pkg
+        return {"ok": True, "package": {"title": pkg["title"], "script": pkg["script"], "voice": pkg.get("voice"),
+                                        "voiceStyle": pkg.get("voiceStyle"), "musicPrompt": pkg.get("musicPrompt"),
+                                        "lang": pkg["lang"], "time": pkg["time"], "cast": list(pkg["cast"]),
+                                        "shots": roblox.shot_rows(pkg)}}
+
+    def rbx_open_package(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Roblox script package (*.json)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            with open(picked[0], encoding="utf-8-sig") as f:
+                return self.rbx_package(f.read())
+        except OSError as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def rbx_render(self, title, script, opts):
+        if not roblox:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.RBX_DEFAULTS, **(opts or {})}
+        if opts["lang"] not in ("en", "ja"):
+            opts["lang"] = "en"
+        self.rbx_save(opts)
+        pkg = getattr(self, "_rbx_pkg", None)
+        if not pkg:
+            return {"ok": False, "error": "Paste or open a Roblox script package first."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick another music option."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        pkg = {**pkg, "script": script.strip() or pkg["script"]}
+        if not self._run(self._rbx_render_task, (title or "").strip() or "Roblox", pkg["script"], pkg, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _rbx_render_task(self, title, script, pkg, opts):
+        """AI Studio reads the script (Flow Music makes the music), Whisper times the words, each shot starts on its
+        cue words and the headless Chrome draws every frame of the blocky town on the GPU."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+
+        def progress(text, value=None):
+            self._emit("rbProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "roblox", message)
+            self._emit("rbLog", message=message)
+        ffmpeg, _ffprobe = self._tools()
+        folder = os.path.join(self._rbx_root(), safe_name(title, fallback="Roblox", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        pj = os.path.join(folder, "project.json")
+        try:
+            with open(pj, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        voice = os.path.join(folder, "voice.wav")
+        need_voice = (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
+                      or old.get("voiceStyle") != opts["voiceStyle"])
+        music = None
+        if opts["music"] == "file":
+            music = os.path.join(folder, "music" + os.path.splitext(opts["musicFile"])[1].lower())
+            shutil.copyfile(opts["musicFile"], music)
+        elif opts["music"] == "flow":
+            music = os.path.join(folder, "music.wav")
+        need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
+
+        def make(need_voice, need_music):
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                if need_voice:
+                    chunks = story.narration_chunks([{"text": t} for t in story._sentences(script)])
+                    parts = []
+                    for k, text in enumerate(chunks):
+                        progress(f"Narrating in AI Studio ({k + 1}/{len(chunks)})…", 0.02 + 0.2 * k / len(chunks))
+                        parts.append(s.tts(text, os.path.join(folder, f"voice_part{k + 1}.wav"), opts["voice"], opts["voiceStyle"]))
+                    story.join_audio(ffmpeg, parts, voice)
+                    for part in parts:
+                        os.remove(part)
+                if need_music:
+                    progress("Making the background music in Flow Music…", 0.25)
+                    s.music(opts["musicPrompt"], music)
+        if need_voice or need_music:
+            make(need_voice, need_music)
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
+                       "musicPrompt": opts["musicPrompt"]}, f, ensure_ascii=False, indent=1)
+        for attempt in range(3):   # a narration read wrong (a part twice, skipped, a long stop) is read again
+            progress("Timing the shots on the narration…", 0.3)
+            _, heard = self._stick_words(voice, log, opts["lang"])
+            words = whatif.spell_words(heard, script, opts["lang"])
+            problem = roblox.voice_problem(heard, words, script, opts["lang"])
+            if not problem:
+                break
+            if attempt == 2:
+                raise RuntimeError(f"The narration came out wrong three times ({problem}). Try another voice or reading style.")
+            log(f"The narration is not usable: {problem}. Reading it again.")
+            make(True, False)
+        dst = editor.unique_output(folder, safe_name(title, fallback="Roblox", limit=100))
+        root, _ = self._story_profile(opts)
+        duration = roblox.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
+                                 work=os.path.join(folder, "_work"), captions_on=opts["captions"],
+                                 on_progress=lambda v: progress("Drawing the frames…", 0.35 + 0.65 * v),
+                                 should_cancel=cancel, log=log, lang=opts["lang"])
+        self._log("success", "roblox", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("Roblox video finished", f"{title} ({duration:.0f} s)")
+        self._emit("rbDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- News: a true, odd story about a real person, real pictures + meme clips (news.py) ----------
+    NEWS_DEFAULTS = {"profile": "", "voice": "NamMinh", "voiceRate": "+20%", "voicePitch": "-4Hz", "voiceStyle": "Giọng kể chuyện tin tức hài hước trên TikTok: nhanh, "
+                     "rõ chữ, hơi châm biếm, nhấn vào chi tiết bất ngờ, ngắt nghỉ thật ngắn, không bao giờ chậm.",
+                     "music": "none", "musicPrompt": "Instrumental only, no vocals. Light, quirky comedic background music "
+                     "for a funny news short, pizzicato and soft percussion. Clean mix.", "musicFile": "",
+                     "watermark": ""}
+
+    def _news_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "News")
+
+    def news_state(self):
+        if not news:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        return {"ok": True, "opts": {**self.NEWS_DEFAULTS, **(s.get("news") or {})}, "profiles": profiles,
+                "chromeRoot": bool(root)}
+
+    def news_save(self, opts):
+        save_setting("news", {**self.NEWS_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.NEWS_DEFAULTS}})
+        return {"ok": True}
+
+    def news_package(self, text):
+        """A News package pasted or opened in the News tab (written by Claude: narration, layout texts, shots)."""
+        if not news:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            pkg = news.load_package(text)
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        self._news_pkg = pkg
+        return {"ok": True, "package": {"title": pkg["title"], "script": pkg["script"], "voice": pkg.get("voice"),
+                                        "voiceStyle": pkg.get("voiceStyle"), "musicPrompt": pkg.get("musicPrompt"),
+                                        "watermark": pkg["watermark"], "headline": pkg["headline"],
+                                        "shots": news.shot_rows(pkg)}}
+
+    def news_open_package(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("News package (*.json)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            with open(picked[0], encoding="utf-8-sig") as f:
+                return self.news_package(f.read())
+        except OSError as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def news_render(self, title, script, opts):
+        if not news:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.NEWS_DEFAULTS, **(opts or {})}
+        self.news_save(opts)
+        pkg = getattr(self, "_news_pkg", None)
+        if not pkg:
+            return {"ok": False, "error": "Paste or open a News package first."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick another music option."}
+        try:
+            if opts["voice"] not in news.EDGE_VOICES or opts["music"] == "flow":
+                self._story_profile(opts)
+            elif not load_settings().get("ttChromeRoot"):
+                raise RuntimeError("Choose the Google Chrome Portable folder in the Settings tab first.")
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        pkg = {**pkg, "script": script.strip() or pkg["script"], "watermark": opts["watermark"].strip() or pkg["watermark"]}
+        if not self._run(self._news_render_task, (title or "").strip() or pkg["title"], pkg["script"], pkg, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _news_render_task(self, title, script, pkg, opts):
+        """AI Studio reads the script (Flow Music makes the music), Whisper times the words, each shot starts on its
+        cue words; ffmpeg builds the card's pictures and Chrome draws the texts."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        lang = pkg.get("lang", "vi")
+
+        def progress(text, value=None):
+            self._emit("nwProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "news", message)
+            self._emit("nwLog", message=message)
+        ffmpeg, _ffprobe = self._tools()
+        folder = os.path.join(self._news_root(), safe_name(title, fallback="News", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        pj = os.path.join(folder, "project.json")
+        try:
+            with open(pj, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        voice = os.path.join(folder, "voice.wav")
+        need_voice = (not os.path.isfile(voice) or old.get("script") != script or old.get("voice") != opts["voice"]
+                      or old.get("voiceStyle") != opts["voiceStyle"])
+        music = None
+        if opts["music"] == "file":
+            music = os.path.join(folder, "music" + os.path.splitext(opts["musicFile"])[1].lower())
+            shutil.copyfile(opts["musicFile"], music)
+        elif opts["music"] == "flow":
+            music = os.path.join(folder, "music.wav")
+        need_music = opts["music"] == "flow" and (not os.path.isfile(music) or old.get("musicPrompt") != opts["musicPrompt"])
+
+        def make(need_voice, need_music):
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                if need_voice:
+                    chunks = story.narration_chunks([{"text": t} for t in story._sentences(script)])
+                    parts = []
+                    for k, text in enumerate(chunks):
+                        progress(f"Narrating in AI Studio ({k + 1}/{len(chunks)})…", 0.02 + 0.2 * k / len(chunks))
+                        parts.append(s.tts(text, os.path.join(folder, f"voice_part{k + 1}.wav"), opts["voice"], opts["voiceStyle"]))
+                    story.join_audio(ffmpeg, parts, voice)
+                    for part in parts:
+                        os.remove(part)
+                if need_music:
+                    progress("Making the background music in Flow Music…", 0.25)
+                    s.music(opts["musicPrompt"], music)
+        if need_voice or need_music:
+            make(need_voice, need_music)
+        with open(pj, "w", encoding="utf-8") as f:
+            json.dump({"title": title, "script": script, "voice": opts["voice"], "voiceStyle": opts["voiceStyle"],
+                       "voiceRate": opts["voiceRate"], "voicePitch": opts["voicePitch"],
+                       "musicPrompt": opts["musicPrompt"]}, f, ensure_ascii=False, indent=1)
+        for attempt in range(3):   # a narration read wrong (a part twice, skipped, a long stop) is read again
+            progress("Timing the shots on the narration…", 0.3)
+            _, heard = self._stick_words(voice, log, lang)
+            words = whatif.spell_words(heard, script, lang)
+            problem = news.voice_problem(heard, words, script, lang)
+            if not problem:
+                break
+            if attempt == 2:
+                raise RuntimeError(f"The narration came out wrong three times ({problem}). Try another voice or reading style.")
+            log(f"The narration is not usable: {problem}. Reading it again.")
+            make(True, False)
+        dst = editor.unique_output(folder, safe_name(title, fallback="News", limit=100))
+        root = load_settings().get("ttChromeRoot") or ""
+        duration = news.render(whatif.chrome_exe(root), ffmpeg, pkg, words, dst, voice, music=music,
+                               work=os.path.join(folder, "_work"),
+                               on_progress=lambda v: progress("Making the video…", 0.35 + 0.65 * v),
+                               should_cancel=cancel, log=log)
+        self._log("success", "news", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("News video finished", f"{title} ({duration:.0f} s)")
+        self._emit("nwDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- Military: documentary videos from public-domain archive films (military.py) ----------
+    MIL_DEFAULTS = {"voice": "Christopher (US, deep)", "rate": "+0%", "pitch": "+0Hz", "music": "none", "musicFile": "",
+                    "musicVolume": 0.12, "bw": True, "look": True, "subs": True, "watermark": ""}
+
+    def _mil_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Military")
+
+    def _mil_cache(self):
+        return os.path.join(self._mil_root(), "_archive")
+
+    @staticmethod
+    def _mil_load(folder):
+        try:
+            with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _mil_write(folder, proj):
+        tmp = os.path.join(folder, "project.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(proj, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, os.path.join(folder, "project.json"))
+
+    @staticmethod
+    def _mil_pick_view(p):
+        if not p:
+            return None
+        if p.get("src") == "file":
+            return {"thumb": military.thumb_url(p["path"], 240), "label": os.path.basename(p["path"]), "url": ""}
+        t = int(p.get("t") or 0)
+        return {"thumb": military.thumb_url(p.get("thumb")), "label": f"{p.get('title') or p['id']} ({p.get('year') or '?'}) "
+                f"· {t // 60}:{t % 60:02d}", "url": f"https://archive.org/details/{p['id']}?start={t}"}
+
+    def _mil_shot_view(self, i, s):
+        return {"i": i, "t0": s["t0"], "t1": s["t1"], "text": s["text"], "query": s["query"], "split": s.get("split"),
+                "pick": self._mil_pick_view(s.get("pick")), "pick2": self._mil_pick_view(s.get("pick2"))}
+
+    def _mil_view(self, folder, proj):
+        video = proj.get("video") or ""
+        return {"folder": folder, "title": proj.get("title", ""), "script": proj.get("script", ""),
+                "shots": [self._mil_shot_view(i, s) for i, s in enumerate(proj.get("shots") or [])],
+                "video": video if video and os.path.isfile(video) else ""}
+
+    def _mil_projects(self):
+        root = self._mil_root()
+        out = []
+        for d in os.listdir(root) if os.path.isdir(root) else []:
+            pj = os.path.join(root, d, "project.json")
+            if not d.startswith("_") and os.path.isfile(pj):
+                out.append((os.path.getmtime(pj), {"folder": os.path.join(root, d), "title": d}))
+        return [p for _, p in sorted(out, key=lambda x: -x[0])[:40]]
+
+    def mil_state(self):
+        if not military:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        last = s.get("milLast") or ""
+        proj = self._mil_load(last) if last else {}
+        return {"ok": True, "opts": {**self.MIL_DEFAULTS, **(s.get("mil") or {})}, "voices": list(military.VOICES),
+                "projects": self._mil_projects(), "project": self._mil_view(last, proj) if proj.get("shots") else None}
+
+    def mil_save(self, opts):
+        save_setting("mil", {**self.MIL_DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in self.MIL_DEFAULTS}})
+        return {"ok": True}
+
+    def mil_open(self, folder):
+        proj = self._mil_load(folder or "")
+        if not proj.get("shots"):
+            return {"ok": False, "error": "That project has no plan yet."}
+        save_setting("milLast", folder)
+        return {"ok": True, "project": self._mil_view(folder, proj)}
+
+    def mil_script_prompt(self, topic, words=450):
+        if not military:
+            return {"ok": False, "error": "Not available in this edition."}
+        return {"ok": True, "prompt": military.SCRIPT_PROMPT.format(topic=(topic or "").strip() or "<your topic>",
+                                                                  words=int(words or 450))}
+
+    def mil_plan(self, title, script, opts):
+        if not military:
+            return {"ok": False, "error": "Not available in this edition."}
+        title = (title or "").strip()
+        if not title:
+            return {"ok": False, "error": "Give the video a title first."}
+        try:
+            military.parse(script)
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        opts = {**self.MIL_DEFAULTS, **(opts or {})}
+        self.mil_save(opts)
+        if not self._run(self._mil_plan_task, title, script, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _mil_logger(self):
+        def progress(text, value=None):
+            self._emit("mlProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "military", message)
+            self._emit("mlLog", message=message)
+        return progress, log
+
+    def _mil_pool(self, proj, query, log):
+        pools = proj.setdefault("pools", {})
+        if not pools.get(query):
+            ffmpeg, _ = self._tools()
+            pools[query] = military.pool(ffmpeg, self._mil_cache(), query, log)
+        return pools[query]
+
+    @staticmethod
+    def _mil_used(proj):
+        return {(p["id"], round(p["t"], 1)) for s in proj.get("shots") or [] for p in (s.get("pick"), s.get("pick2"))
+                if p and p.get("src") == "archive"}
+
+    def _mil_plan_task(self, title, script, opts):
+        """Edge reads the script (its word timings come with it), the shots are cut on the sentences and each one
+        gets a moment of an archive film; a shot planned before with the same words keeps its footage."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._mil_logger()
+        ffmpeg, _ = self._tools()
+        folder = os.path.join(self._mil_root(), safe_name(title, fallback="Military", limit=80))
+        os.makedirs(folder, exist_ok=True)
+        old = self._mil_load(folder)
+        spoken, tags = military.parse(script)
+        key = military.voice_key(spoken, opts["voice"], opts["rate"], opts["pitch"])
+        voice = os.path.join(folder, "voice.wav")
+        if old.get("voiceKey") == key and old.get("words") and os.path.isfile(voice):
+            words = old["words"]
+        else:
+            progress("Reading the script (Edge voice)…", None)
+            words = military.narrate(ffmpeg, spoken, voice, opts["voice"], opts["rate"], opts["pitch"], log, cancel)
+        first = next((", ".join(a for a in args if a) for kind, args, _ in tags if kind == "footage"), "")
+        shots = military.plan_shots(words, tags, first or re.sub(r"[^\w\s-]", " ", title.split(":")[0]).strip())
+        log(f"{len(shots)} shots over {shots[-1]['t1']:.0f} s")
+        kept = {(s["query"], s["text"], bool(s.get("split"))): s for s in old.get("shots") or []}
+        proj = {"title": title, "script": script, "voiceKey": key, "words": words, "tags": tags, "shots": shots,
+                "pools": old.get("pools") or {}, "video": old.get("video") or ""}
+        for s in shots:
+            k = kept.get((s["query"], s["text"], bool(s.get("split"))))
+            if k and not s.get("pin"):
+                s["pick"], s["pick2"] = k.get("pick"), k.get("pick2")
+        queries = list(dict.fromkeys(s["query"] for s in shots if not s.get("pick")))
+        for n, q in enumerate(queries):
+            if cancel():
+                raise RuntimeError("Stopped.")
+            progress(f"Looking for footage on archive.org ({n + 1}/{len(queries)}): {q}", 0.1 + 0.85 * n / max(1, len(queries)))
+            self._mil_pool(proj, q, log)
+        used = self._mil_used(proj)
+        for s in shots:
+            if s.get("pin") and not s.get("pick"):
+                try:
+                    s["pick"] = military.pin(ffmpeg, self._mil_cache(), s["pin"]["id"], s["pin"]["t"])
+                    used.add((s["pick"]["id"], round(s["pick"]["t"], 1)))
+                except Exception as ex:  # noqa: BLE001 - a wrong id: the shot gets footage like the others
+                    log(f"[clip: {s['pin']['id']}] could not be read ({type(ex).__name__}) - picking footage instead")
+            for which in (["pick", "pick2"] if s.get("split") else ["pick"]):
+                if not s.get(which):
+                    c = next((c for c in proj["pools"].get(s["query"]) or [] if (c["id"], round(c["t"], 1)) not in used), None)
+                    if c:
+                        s[which] = c
+                        used.add((c["id"], round(c["t"], 1)))
+        # the real frames of the picks (archive.org's previews can be seconds off); a bad one gets the next moment
+        for rnd in range(4):
+            todo = [(s, w) for s in shots for w in ("pick", "pick2") if s.get(w) and not s[w].get("real")
+                    and s[w].get("src") == "archive"]
+            if not todo:
+                break
+            progress(f"Checking the footage of {len(todo)} shots…", 0.95)
+            with concurrent.futures.ThreadPoolExecutor(8) as ex:
+                oks = list(ex.map(lambda sw: military.verify(ffmpeg, self._mil_cache(), sw[0][sw[1]]), todo))
+            for (s, w), ok in zip(todo, oks):
+                if not ok:
+                    c = next((c for c in proj["pools"].get(s["query"]) or [] if (c["id"], round(c["t"], 1)) not in used), None)
+                    s[w] = c
+                    if c:
+                        used.add((c["id"], round(c["t"], 1)))
+        missing = sum(1 for s in shots if not s.get("pick") or (s.get("split") and not s.get("pick2")))
+        self._mil_write(folder, proj)
+        save_setting("milLast", folder)
+        if missing:
+            log(f"{missing} shots found no footage: change their search or use My file")
+        self._emit("mlPlan", project=self._mil_view(folder, proj))
+
+    def _mil_shot(self, folder, index):
+        proj = self._mil_load(folder or "")
+        shots = proj.get("shots") or []
+        if not 0 <= index < len(shots):
+            raise ValueError("Plan the video first.")
+        return proj, shots[index]
+
+    def mil_another(self, folder, index, which="pick", query=None):
+        """The shot's next unused moment (in its search, or a new search)."""
+        try:
+            proj, s = self._mil_shot(folder, int(index))
+            if query is not None and query.strip():
+                s["query"] = query.strip()
+            pool = self._mil_pool(proj, s["query"], lambda m: self._log("info", "military", m))
+            if not pool:
+                return {"ok": False, "error": f"Nothing found on archive.org for “{s['query']}” - try other words."}
+            used = self._mil_used(proj)
+            cur = s.get(which) or {}
+            at = next((k for k, c in enumerate(pool) if c["id"] == cur.get("id") and round(c["t"], 1) == round(cur.get("t", -1), 1)), -1)
+            order = pool[at + 1:] + pool[:at + 1]
+            ffmpeg, _ = self._tools()
+            c = next((c for c in order if (c["id"], round(c["t"], 1)) not in used
+                      and military.verify(ffmpeg, self._mil_cache(), c)), None)
+            if not c:
+                return {"ok": False, "error": "Every moment of this search is used - search other words."}
+            s[which] = c
+            self._mil_write(folder, proj)
+            return {"ok": True, "shot": self._mil_shot_view(int(index), s)}
+        except (ValueError, OSError) as ex:
+            return {"ok": False, "error": str(ex)}
+
+    def mil_file(self, folder, index, which="pick"):
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+            "Video or picture (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.jpg;*.jpeg;*.png;*.webp)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        try:
+            proj, s = self._mil_shot(folder, int(index))
+        except ValueError as ex:
+            return {"ok": False, "error": str(ex)}
+        s[which] = {"src": "file", "path": picked[0], "ss": 0}
+        self._mil_write(folder, proj)
+        return {"ok": True, "shot": self._mil_shot_view(int(index), s)}
+
+    def mil_render(self, folder, opts):
+        if not military:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = {**self.MIL_DEFAULTS, **(opts or {})}
+        self.mil_save(opts)
+        proj = self._mil_load(folder or "")
+        if not proj.get("shots"):
+            return {"ok": False, "error": "Plan the video first."}
+        if military.voice_key(military.parse(proj["script"])[0], opts["voice"], opts["rate"], opts["pitch"]) != proj.get("voiceKey"):
+            return {"ok": False, "error": "The voice settings changed since the plan - press 1 · Plan again first."}
+        if opts["music"] == "file" and not os.path.isfile(opts.get("musicFile") or ""):
+            return {"ok": False, "error": "Choose the music file, or pick None."}
+        if not self._run(self._mil_render_task, folder, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _mil_render_task(self, folder, opts):
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+        progress, log = self._mil_logger()
+        ffmpeg, _ = self._tools()
+        proj = self._mil_load(folder)
+        title = proj["title"]
+        music = opts["musicFile"] if opts["music"] == "file" else None
+        dst = editor.unique_output(folder, safe_name(title, fallback="Military", limit=100))
+        root = load_settings().get("ttChromeRoot") or ""
+        try:
+            duration = military.render(whatif.chrome_exe(root), ffmpeg, self._mil_cache(), proj,
+                                       os.path.join(folder, "voice.wav"), dst, opts, music=music,
+                                       work=os.path.join(folder, "_work"),
+                                       on_progress=lambda v: progress("Making the video…", v),
+                                       should_cancel=cancel, log=log)
+        except military.Cancelled:
+            raise RuntimeError("Stopped.") from None
+        proj["video"] = dst
+        self._mil_write(folder, proj)
+        self._log("success", "military", f"{title}: {duration:.0f} s video made", dst)
+        self._notify("Military video finished", f"{title} ({duration:.0f} s)")
+        self._emit("mlDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
+
+    # ---------- Affiliate: TikTok Shop product -> POV review video (affiliate.py, Flow Veo 3.1 Lite) ----------
+    AFF_DEFAULTS = {"profile": "", "voiceMode": "google", "voice": "Autonoe", "style": "model", "modelPhoto": "",
+                    "voiceStyle": "Giọng nữ trẻ người Việt đang quay video review sản phẩm trên TikTok: vui tươi, hào hứng, "
+                                  "tự nhiên như nói chuyện với bạn, nhịp nhanh, ngắt nghỉ ngắn."}
+    AFF_MODEL, AFF_CREDITS = "Veo 3.1 - Lite", 10
+
+    def _aff_root(self):
+        return os.path.join(load_settings().get("dir") or DEFAULT_DIR, "Affiliate")
+
+    def _aff_load(self, folder):
+        try:
+            with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _aff_view(self, folder):
+        """What the tab shows of a product's folder: the product, its photos, the script and the clips made so far."""
+        proj = self._aff_load(folder)
+        product = proj["product"]
+        clips = [os.path.join(folder, f"clip{k + 1}.mp4") for k in range(len(proj["scenes"]))]
+        anchor = os.path.join(folder, "anchor.jpg")
+        return {"folder": folder, "product": {k: v for k, v in product.items() if k != "images"},
+                "images": [{"path": i["path"], "label": i["label"], "thumb": affiliate.thumb(i["path"], 120)}
+                           for i in product["images"]],
+                "picks": proj["picks"], "setting": proj["setting"], "scenes": proj["scenes"],
+                "anchor": affiliate.thumb(anchor) if os.path.isfile(anchor) else "",
+                "clips": [affiliate.thumb(c) if os.path.isfile(c) else "" for c in clips],
+                "video": proj.get("video") if proj.get("video") and os.path.isfile(proj["video"]) else ""}
+
+    def aff_state(self):
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        s = load_settings()
+        root = s.get("ttChromeRoot") or ""
+        try:
+            profiles = [{"dir": p["dir"], "name": p["name"]} for p in tiktok.list_profiles(root)] if root else []
+        except (OSError, ValueError, tiktok.PostError):
+            profiles = []
+        opts = self._aff_opts()
+        model = opts["modelPhoto"]
+        return {"ok": True, "opts": opts, "profiles": profiles, "chromeRoot": bool(root), "credits": self.AFF_CREDITS,
+                "modelThumb": affiliate.thumb(model) if model and os.path.isfile(model) else ""}
+
+    def aff_model_photo(self):
+        """Pick the photo of the user's own model (a mirror selfie, the phone over her face); a copy is kept in
+        Affiliate\\_model so every product uses the same model."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                                                 file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+        if not picked:
+            return {"ok": False, "cancelled": True}
+        import cv2
+        import numpy as np
+        img = cv2.imdecode(np.fromfile(picked[0], np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return {"ok": False, "error": "That file is not a picture."}
+        folder = os.path.join(self._aff_root(), "_model")
+        os.makedirs(folder, exist_ok=True)
+        dst = os.path.join(folder, f"model_{int(time.time())}.jpg")
+        cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tofile(dst)
+        save_setting("aff", {**self._aff_opts(), "modelPhoto": dst})
+        return {"ok": True, "thumb": affiliate.thumb(dst)}
+
+    @staticmethod
+    def _flow_take(prompt):
+        """The prompt with a word of its own for this drawing: Flow's pictures are told apart by their prompt, and a
+        picture drawn earlier with the same prompt (an older model photo, the photo being made again) was saved
+        instead of the new one."""
+        return f"{prompt} Take {time.strftime('%H%M%S')}{os.getpid() % 100:02d}."
+
+    def _aff_opts(self, opts=None):
+        """The tab's settings: the saved ones, then `opts` from the page (which does not send the model photo). A
+        model photo lost by an older save comes back as the newest one in Affiliate\\_model."""
+        out = {**self.AFF_DEFAULTS, **(load_settings().get("aff") or {}),
+               **{k: v for k, v in (opts or {}).items() if k in self.AFF_DEFAULTS and k != "modelPhoto"}}
+        if not (out["modelPhoto"] and os.path.isfile(out["modelPhoto"])):
+            folder = os.path.join(self._aff_root(), "_model")
+            pics = sorted((os.path.join(folder, f) for f in (os.listdir(folder) if os.path.isdir(folder) else [])
+                           if re.fullmatch(r"model_\d+\.jpg", f)), key=os.path.getmtime)
+            out["modelPhoto"] = pics[-1] if pics else ""
+        return out
+
+    def aff_save(self, opts):
+        save_setting("aff", self._aff_opts(opts))
+        return {"ok": True}
+
+    def aff_fetch_file(self, path=None):
+        """Read a product page the user saved from Chrome (Ctrl+S): no bot check, no Chrome needed."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        if not path:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                                                     file_types=("Saved web pages (*.html;*.htm)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            path = picked[0]
+        try:
+            html, url = affiliate.read_saved_page(path)
+        except affiliate.ProductError as ex:
+            return {"ok": False, "error": str(ex)}
+        except OSError as ex:
+            return {"ok": False, "error": f"Could not read the file: {ex}"}
+        return self.aff_fetch(url, html=html)
+
+    def aff_fetch(self, url, html=None):
+        """Read a TikTok Shop product page (`html`: the page already saved by the user); its photos go to
+        Affiliate\\<product>. A product opened before keeps its script, picks and clips."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            clean = affiliate.check_url(url) if url or html is None else ""
+            pid = re.search(r"(\d{6,})", clean) if clean else None
+            old = next((os.path.join(self._aff_root(), d) for d in (os.listdir(self._aff_root())
+                        if os.path.isdir(self._aff_root()) else []) if pid and d.endswith(pid.group(1))), None)
+            if old and self._aff_load(old).get("product"):
+                return {"ok": True, **self._aff_view(old)}
+            if html is None:
+                try:
+                    html = affiliate.page_html(clean)
+                except affiliate.ProductError:
+                    html = self._aff_page_in_chrome(clean)
+            tmp = os.path.join(self._aff_root(), "_fetch")
+            shutil.rmtree(tmp, ignore_errors=True)
+            product = affiliate.fetch(clean, tmp, html)
+        except affiliate.ProductError as ex:
+            return {"ok": False, "error": str(ex)}
+        except (OSError, ValueError, labs.LabsError) as ex:
+            return {"ok": False, "error": f"Could not read the product page: {str(ex).splitlines()[0]}"}
+        folder = os.path.join(self._aff_root(), safe_name(affiliate.short_name(product["title"]), fallback="Product",
+                                                          limit=60) + " " + product["id"])
+        if os.path.dirname(os.path.realpath(folder)) != os.path.realpath(self._aff_root()):
+            shutil.rmtree(tmp, ignore_errors=True)
+            return {"ok": False, "error": "Invalid product folder."}
+        if self._aff_load(folder).get("product"):  # opened before (from a saved page, which has no link to match)
+            shutil.rmtree(tmp, ignore_errors=True)
+            return {"ok": True, **self._aff_view(folder)}
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.move(tmp, folder)
+        for img in product["images"]:
+            img["path"] = os.path.join(folder, "images", os.path.basename(img["path"]))
+        variants = [i["path"] for i in product["images"] if not os.path.basename(i["path"]).startswith("main")]
+        picks = ([variants[0]] if variants else []) + [i["path"] for i in product["images"]
+                                                      if os.path.basename(i["path"]).startswith("main")][:2]
+        style = (load_settings().get("aff") or {}).get("style", self.AFF_DEFAULTS["style"])
+        proj = {"product": product, "picks": picks or [product["images"][0]["path"]], "setting": affiliate.SETTING,
+                "scenes": (affiliate.model_scenes if style == "model" else affiliate.default_scenes)(product)}
+        with open(os.path.join(folder, "project.json"), "w", encoding="utf-8") as f:
+            json.dump(proj, f, ensure_ascii=False, indent=1)
+        self._log("info", "affiliate", f"{product['title'][:60]}: {len(product['images'])} photos", folder)
+        return {"ok": True, **self._aff_view(folder)}
+
+    def _aff_page_in_chrome(self, url):
+        """TikTok sent its bot check to the plain request: open the product page in the chosen Chrome profile, as the
+        user would, and read it there. A CAPTCHA is left to the user (never solved here)."""
+        opts = {**self.AFF_DEFAULTS, **(load_settings().get("aff") or {})}
+        try:
+            root, profile = self._story_profile(opts)
+        except RuntimeError:
+            raise affiliate.ProductError("TikTok blocked the plain request - choose the Chrome profile on the right "
+                                         "and press Fetch again (the page is then opened in that Chrome).") from None
+        with self._chrome_lock, labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots")) as s:
+            s.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            for _ in range(20):
+                s.wait(1500)
+                html = s.page.content()
+                if "__MODERN_ROUTER_DATA__" in html:
+                    return html
+            if re.search(r"captcha|verify|xác minh", s.page.inner_text("body"), re.I):
+                # the user passes the check in this Chrome window; the page then loads and is read here
+                s.page.bring_to_front()
+                self._emit("afProgress", text="TikTok shows a check: pass it in the Chrome window that just opened "
+                                              "(waiting up to 3 minutes)…", value=None)
+                for _ in range(120):
+                    try:
+                        s.wait(1500)
+                        html = s.page.content()
+                    except Exception:   # noqa: BLE001 - the window was closed or the page is navigating
+                        if s.page.is_closed():
+                            break
+                        continue
+                    if "__MODERN_ROUTER_DATA__" in html:
+                        return html
+                raise affiliate.ProductError("The TikTok check was not passed in the Chrome window - press Fetch "
+                                             "again and drag the puzzle piece there.")
+            raise affiliate.ProductError("The product page did not load in Chrome.")
+
+    def aff_default_script(self, folder, style=None):
+        proj = self._aff_load(folder or "")
+        if not proj.get("product"):
+            return {"ok": False, "error": "Fetch a product first."}
+        make = affiliate.model_scenes if style == "model" else affiliate.default_scenes
+        return {"ok": True, "scenes": make(proj["product"])}
+
+    REF_PROMPT = """You get frames (in order) and the transcript of a short TikTok fashion / product video. Another
+video like it will be made with Veo 3.1 from ONE photo of a model (a mirror selfie, her face hidden behind her phone)
+wearing this product: {product}.
+Split the reference video into exactly {n} parts of about 8 seconds. For each part write:
+- "action": what the model does in that part, in English, for Veo: her moves, poses, turns, how she shows the outfit,
+  the camera; one to three sentences. She never shows her face (the phone hides it). No cuts inside a part.
+- "line": what she says in that part, in Vietnamese, as close as possible to the reference's words but about this
+  product; at most about 22 words (it must fit in 8 seconds). If nothing is said, write a short natural line.
+Answer with JSON only: {{"scenes": [{{"action": "...", "line": "..."}}]}}
+
+Transcript of the reference video:
+{transcript}"""
+
+    def _ref_pick(self, path):
+        if path:
+            return path
+        picked = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("Video files (*.mp4;*.mov;*.mkv;*.webm;*.m4v)", "All files (*.*)"))
+        return picked[0] if picked else None
+
+    def _ref_ask(self, path, work, prompt_for):
+        """Ask Gemini about a reference video, as in the tutorial: its frames (about one a second, in order) and its
+        Whisper transcript go to the Gemini API keys with the prompt `prompt_for(duration, transcript)`. Returns
+        (JSON answer or None, error or "")."""
+        if not smartcut:
+            return None, "Not available in this edition."
+        keys = gemini_keys()
+        if not keys:
+            return None, "Add a Gemini API key in the Settings tab first."
+        import base64
+        ffmpeg, ffprobe = self._tools()
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work, exist_ok=True)
+
+        def log(m):
+            self._log("info", "affiliate", m)
+            self._emit("afLog", message=m)
+        try:
+            dur = affiliate._duration(ffprobe, path)
+            if dur <= 0:
+                return None, "Cannot read that video."
+            frames = smartcut.clip_frames(ffmpeg, path, [(0.0, dur)], work, count=min(24, max(6, int(dur))))
+            wav = os.path.join(work, "a.wav")
+            transcript = ""
+            if editor._run([ffmpeg, "-v", "error", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", wav]).returncode == 0:
+                try:
+                    segs, _ = smartcut.transcribe(wav, "small", os.path.join(facebook.DATA_DIR, "models"), "vi",
+                                                  lambda *_a: None, lambda: False, log)
+                    transcript = " ".join((sg["text"] if isinstance(sg, dict) else sg[2]).strip() for sg in segs)
+                except Exception as ex:  # noqa: BLE001 - no Whisper model: frames only
+                    log(f"Reference video: no transcript ({type(ex).__name__})")
+            parts = [{"type": "text", "text": prompt_for(dur, transcript or "(nothing is said)")}]
+            for f in frames:
+                with open(f, "rb") as fh:
+                    parts.append({"type": "image", "data": base64.b64encode(fh.read()).decode("ascii"),
+                                  "mime_type": "image/jpeg"})
+            log(f"Gemini reads the reference video ({len(frames)} frames)…")
+            return smartcut._gemini_json(keys, parts, log, "Reference video"), ""
+        except (OSError, RuntimeError, ValueError) as ex:
+            return None, f"Could not read the reference video: {ex}"
+
+    def aff_reference(self, folder, path=None):
+        """Write the scenes from a reference video (as in the tutorial: Gemini reads it and writes each part's action
+        and line)."""
+        proj = self._aff_load(folder or "")
+        if not proj.get("product"):
+            return {"ok": False, "error": "Fetch a product first."}
+        path = self._ref_pick(path)
+        if not path:
+            return {"ok": False, "cancelled": True}
+        name = affiliate.short_name(proj["product"]["title"])
+        out, err = self._ref_ask(path, os.path.join(folder, "reference"), lambda dur, tr: self.REF_PROMPT.format(
+            product=name, n=max(1, min(4, round(dur / 8))), transcript=tr))
+        if err:
+            return {"ok": False, "error": err}
+        scenes = [{"action": str(sc.get("action") or "").strip(), "line": str(sc.get("line") or "").strip()}
+                  for sc in ((out or {}).get("scenes") or []) if isinstance(sc, dict)]
+        scenes = [sc for sc in scenes if sc["action"] and sc["line"]]
+        if not scenes:
+            return {"ok": False, "error": "Gemini did not answer with the scenes - try again."}
+        return {"ok": True, "scenes": scenes}
+
+    def aff_generate(self, folder, picks, setting, scenes, opts, redo=None, stage="video"):
+        """Make (or finish) the video of the product in `folder`. `redo`: "anchor" or a clip index to make again -
+        every clip after it is made again too, since each starts on the last frame of the one before."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = self._aff_opts(opts)
+        self.aff_save(opts)
+        proj = self._aff_load(folder or "")
+        if not proj.get("product") or os.path.dirname(os.path.abspath(folder)) != os.path.abspath(self._aff_root()):
+            return {"ok": False, "error": "Fetch a product first."}
+        picks = [p for p in picks or [] if any(p == i["path"] for i in proj["product"]["images"])][:3]
+        scenes = [{"action": (s.get("action") or "").strip(), "line": (s.get("line") or "").strip()} for s in scenes or []]
+        if not picks:
+            return {"ok": False, "error": "Tick at least one photo of the product."}
+        if not scenes or any(not s["action"] or not s["line"] for s in scenes):
+            return {"ok": False, "error": "Every scene needs what happens and what she says."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        style = "model" if opts.get("style") == "model" else "pov"
+        if style == "model" and not (opts.get("modelPhoto") and os.path.isfile(opts["modelPhoto"])):
+            return {"ok": False, "error": "Choose the photo of your model first (on the right)."}
+        if style != proj.get("style", "pov"):  # another look: the photo and every clip are made again
+            proj["anchorKey"] = None
+        proj.update(picks=picks, setting=(setting or "").strip() or affiliate.SETTING, scenes=scenes, style=style,
+                    model=opts.get("modelPhoto", "") if style == "model" else "")
+        if redo == "anchor":
+            proj["anchorTake"] = proj.get("anchorTake", 0) + 1
+        elif isinstance(redo, int) and 0 <= redo < len(scenes):
+            takes = proj.setdefault("takes", [0] * len(scenes))
+            takes.extend([0] * (len(scenes) - len(takes)))
+            takes[redo] += 1
+        with open(os.path.join(folder, "project.json"), "w", encoding="utf-8") as f:
+            json.dump(proj, f, ensure_ascii=False, indent=1)
+        if not self._run(self._aff_task, folder, opts, "photos" if stage == "photos" else "video"):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _aff_task(self, folder, opts, stage="video"):
+        """Flow draws the POV photo from the product's photos (Nano Banana), Veo 3.1 Lite makes each clip from the
+        last frame of the one before, AI Studio reads the lines (or Veo says them), ffmpeg joins it all."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+
+        def progress(text, value=None):
+            self._emit("afProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "affiliate", message)
+            self._emit("afLog", message=message)
+
+        def save():
+            with open(os.path.join(folder, "project.json"), "w", encoding="utf-8") as f:
+                json.dump(proj, f, ensure_ascii=False, indent=1)
+        sha = lambda *parts: hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]  # noqa: E731
+        ffmpeg, ffprobe = self._tools()
+        proj = self._aff_load(folder)
+        product, scenes, mode = proj["product"], proj["scenes"], opts["voiceMode"]
+        n = len(scenes)
+        takes = (proj.get("takes") or []) + [0] * n
+        anchor = os.path.join(folder, "anchor.jpg")
+        # "model": the user's model wears the product, every clip starts on that photo (as in the tutorial), so a
+        # clip made again leaves the others; "pov": hands in POV, each clip starts on the last frame of the one before
+        model = proj.get("style") == "model"
+        refs = ([proj["model"]] if model else []) + proj["picks"]
+        a_prompt = affiliate.outfit_prompt(product) if model else affiliate.anchor_prompt(product, proj["setting"])
+        c_prompt = affiliate.model_clip_prompt if model else affiliate.clip_prompt
+        a_key = sha(a_prompt, refs, proj.get("anchorTake", 0))
+        keys, prev = [], a_key
+        for k, sc in enumerate(scenes):
+            keys.append(sha(a_key if model else prev, c_prompt(sc, mode), takes[k]))
+            prev = keys[-1]
+        clips = [os.path.join(folder, f"clip{k + 1}.mp4") for k in range(n)]
+        need_anchor = not os.path.isfile(anchor) or proj.get("anchorKey") != a_key
+        todo = [k for k in range(n) if need_anchor or not os.path.isfile(clips[k]) or (proj.get("clipKeys") or [None] * n)[k:k + 1] != [keys[k]]]
+        if not model and todo:
+            todo = list(range(min(todo), n))
+        if stage == "video" and need_anchor:  # the tutorial checks the dressed model before Veo spends credits
+            raise RuntimeError("The photo of the model in the product is not made or no longer matches: press "
+                               "3 · Dress the model and check it first.")
+        if stage == "photos":
+            todo = []
+        root, profile = self._story_profile(opts)
+        with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+            if need_anchor or todo:
+                url = s.flow_open(proj.get("flowProject"))
+                proj["flowProject"] = url
+                save()
+            if need_anchor:
+                progress("Flow dresses your model in the product…" if model else "Flow draws the POV photo of the product…", 0.03)
+                raw = os.path.join(folder, "anchor_drawn.jpg")
+                if os.path.isfile(raw):
+                    os.remove(raw)
+                _, failed = s.flow_pictures([(self._flow_take(a_prompt), raw)], refs=refs, project_url=url,
+                                            ratio="9:16", all_refs=True)
+                if failed or not os.path.isfile(raw):
+                    raise RuntimeError("Flow could not draw the POV photo of the product.")
+                os.replace(raw, anchor)
+                if affiliate.remove_sparkle(anchor):
+                    log("Removed Flow's sparkle from the POV photo (Veo would keep it in every clip)")
+                proj["anchorKey"] = a_key
+                proj["clipKeys"] = [None] * n
+                save()
+                self._emit("afAnchor", thumb=affiliate.thumb(anchor))
+                s.flow_open(url)
+            for j, k in enumerate(todo):
+                s.check()
+                start = anchor if k == 0 or model else affiliate.last_frame(ffmpeg, clips[k - 1], os.path.join(folder, f"start{k + 1}.jpg"))
+                progress(f"Veo makes clip {k + 1}/{n} ({self.AFF_CREDITS} credits)…", 0.1 + 0.7 * j / max(1, len(todo)))
+                if os.path.isfile(clips[k]):
+                    os.remove(clips[k])
+                s.flow_video(start, c_prompt(scenes[k], mode), clips[k], self.AFF_MODEL, self.AFF_CREDITS)
+                if affiliate.strip_watermark(ffmpeg, ffprobe, clips[k], log):
+                    log(f"Removed Flow's sparkle from clip {k + 1}")
+                keys_now = (proj.get("clipKeys") or [None] * n) + [None] * n
+                keys_now[k] = keys[k]
+                proj["clipKeys"] = keys_now[:n]
+                save()
+                log(f"Clip {k + 1} made")
+                self._emit("afClip", index=k, thumb=affiliate.thumb(clips[k]))
+            if stage == "photos":
+                self._emit("afPhotos", count=1)
+                return
+            lines = None
+            if mode == "google":
+                lines = [os.path.join(folder, f"line{k + 1}.wav") for k in range(n)]
+                tkeys = [sha(sc["line"], opts["voice"], opts["voiceStyle"]) for sc in scenes]
+                jobs = [(scenes[k]["line"], lines[k]) for k in range(n)
+                        if not os.path.isfile(lines[k]) or (proj.get("lineKeys") or [None] * n)[k:k + 1] != [tkeys[k]]]
+                if jobs:
+                    progress("AI Studio reads the lines…", 0.85)
+                    s.page.goto("about:blank")
+                    s.tts_many(jobs, opts["voice"], opts["voiceStyle"], tabs=min(3, len(jobs)))
+                    proj["lineKeys"] = tkeys
+                    save()
+        progress("Joining the clips…", 0.95)
+        dst = editor.unique_output(folder, safe_name(affiliate.short_name(product["title"]), fallback="Affiliate", limit=80))
+        affiliate.stitch(ffmpeg, ffprobe, clips, dst, lines, width=1080 if model else 720)
+        proj["video"] = dst
+        save()
+        title = affiliate.short_name(product["title"])
+        self._log("success", "affiliate", f"{title}: video made", dst)
+        self._notify("Affiliate video finished", title)
+        self._emit("afDone", path=dst, name=os.path.basename(dst), title=title)
+
+    # ---------- Affiliate lookbook: one model, several products, a short clip each, cut to music ----------
+    def _look_folder(self):
+        return os.path.join(self._aff_root(), "_lookbook")
+
+    def _look_load(self):
+        try:
+            with open(os.path.join(self._look_folder(), "project.json"), encoding="utf-8") as f:
+                proj = json.load(f)
+        except (OSError, ValueError):
+            proj = {}
+        proj.setdefault("items", [])
+        proj.setdefault("hook", affiliate.LOOK_HOOK)
+        proj.setdefault("music", affiliate.LOOK_MUSIC)
+        proj.setdefault("seconds", affiliate.LOOK_SECONDS)
+        return proj
+
+    def _look_save(self, proj):
+        os.makedirs(self._look_folder(), exist_ok=True)
+        with open(os.path.join(self._look_folder(), "project.json"), "w", encoding="utf-8") as f:
+            json.dump(proj, f, ensure_ascii=False, indent=1)
+
+    def _look_view(self, proj=None):
+        proj = proj or self._look_load()
+        folder = self._look_folder()
+        items = []
+        for k, it in enumerate(proj["items"]):
+            look = os.path.join(folder, f"look{k + 1}.jpg")
+            clip = os.path.join(folder, f"look{k + 1}.mp4")
+            items.append({"title": it["title"], "move": it.get("move", ""),
+                          "thumb": affiliate.thumb(it["picks"][0], 120) if it["picks"] else "",
+                          "look": affiliate.thumb(look) if os.path.isfile(look) else "",
+                          "clip": affiliate.thumb(clip) if os.path.isfile(clip) else ""})
+        scenes = []
+        for k, sc in enumerate(self._look_scenes(proj)):
+            clip = os.path.join(folder, f"scene{k + 1}.mp4")
+            scenes.append({**sc, "clip": affiliate.thumb(clip) if os.path.isfile(clip) else ""})
+        video = proj.get("video") if proj.get("video") and os.path.isfile(proj["video"]) else ""
+        return {"ok": True, "items": items, "scenes": scenes, "hook": proj["hook"], "music": proj["music"], "seconds": proj["seconds"],
+                "video": video, "max": affiliate.LOOK_MAX, "ask": proj.get("ask") or self.LOOK_ASK,
+                "chat": proj.get("geminiChat", "")}
+
+    def aff_look_state(self):
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        return self._look_view()
+
+    def aff_look_add(self, folder, picks):
+        """Add the open product (with its ticked photos) as the next outfit of the lookbook."""
+        prod = self._aff_load(folder or "")
+        if not prod.get("product") or os.path.dirname(os.path.abspath(folder)) != os.path.abspath(self._aff_root()):
+            return {"ok": False, "error": "Open a product first."}
+        picks = [p for p in picks or [] if any(p == i["path"] for i in prod["product"]["images"])][:3]
+        if not picks:
+            return {"ok": False, "error": "Tick at least one photo of the product."}
+        proj = self._look_load()
+        same = next((it for it in proj["items"] if it["folder"] == folder), None)
+        if same:  # already in: its ticked photos are updated (its outfit photo is drawn again if they changed)
+            same["picks"] = picks
+            self._look_save(proj)
+            return {**self._look_view(proj), "updated": True}
+        if len(proj["items"]) >= affiliate.LOOK_MAX:
+            return {"ok": False, "error": f"A lookbook takes {affiliate.LOOK_MAX} outfits at most."}
+        k = len(proj["items"])
+        proj["items"].append({"folder": folder, "title": affiliate.short_name(prod["product"]["title"]), "picks": picks,
+                              "move": affiliate.LOOK_MOVES[k % len(affiliate.LOOK_MOVES)]})
+        self._look_save(proj)
+        return self._look_view(proj)
+
+    def aff_look_add_files(self, paths=None):
+        """Add several saved product pages (Ctrl+S) to the lookbook in one go, each with its default photos ticked
+        (the first colour, then the main photos). Returns the lookbook and the files that could not be added."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        if not paths:
+            paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
+                                                    file_types=("Saved web pages (*.html;*.htm)", "All files (*.*)"))
+            if not paths:
+                return {"ok": False, "cancelled": True}
+        failed = []
+        for path in paths:
+            name = os.path.basename(path)
+            view = self.aff_fetch_file(path)
+            if not view.get("ok"):
+                failed.append(f"{name}: {view.get('error')}")
+                continue
+            res = self.aff_look_add(view["folder"], view["picks"])
+            if not res.get("ok"):
+                failed.append(f"{name}: {res.get('error')}")
+        return {**self._look_view(), "failed": failed}
+
+    def aff_look_remove(self, index):
+        """Take an outfit out; the pictures and clips of the ones after it move up with them."""
+        proj = self._look_load()
+        if not isinstance(index, int) or not 0 <= index < len(proj["items"]):
+            return {"ok": False, "error": "No such outfit."}
+        folder = self._look_folder()
+        n = len(proj["items"])
+        for ext in ("jpg", "mp4"):
+            gone = os.path.join(folder, f"look{index + 1}.{ext}")
+            if os.path.isfile(gone):
+                os.remove(gone)
+            for k in range(index + 1, n):
+                src = os.path.join(folder, f"look{k + 1}.{ext}")
+                if os.path.isfile(src):
+                    os.replace(src, os.path.join(folder, f"look{k}.{ext}"))
+        proj["items"].pop(index)
+        for sc in proj.get("scenes") or []:  # scenes on the outfits after it move up with them
+            if isinstance(sc.get("outfit"), int) and sc["outfit"] > index:
+                sc["outfit"] = min(sc["outfit"] - (sc["outfit"] > index + 1), len(proj["items"]))
+        for key in ("lookKeys", "clipKeys"):
+            if isinstance(proj.get(key), list) and index < len(proj[key]):
+                proj[key].pop(index)
+        self._look_save(proj)
+        return self._look_view(proj)
+
+    def aff_look_clear(self):
+        """Start a new lookbook (the finished videos stay where they are)."""
+        folder = self._look_folder()
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            if re.fullmatch(r"(look|scene)\d+(_frame|_start)?\.(jpg|mp4)|lookbook_hook\.ass|music\.wav|project\.json", name):
+                os.remove(os.path.join(folder, name))
+        return self._look_view()
+
+    LOOK_ASK = "Viết giúp tôi câu lệnh của từng đoạn kèm bối cảnh, nhân vật, hành động giống hệt video tham chiếu"
+    LOOK_JSON = """Gom tất cả các phân cảnh bạn vừa phân tích vào MỘT khối JSON, giữ nguyên thứ tự và nội dung, đúng dạng:
+{"scenes": [{"start": 0.0, "end": 3.3, "outfit": 1, "wear": "...", "text": "dòng 1\\ndòng 2", "prompt": "..."}]}
+- start, end: giây bắt đầu và kết thúc của cảnh trong video tham chiếu.
+- outfit: bộ đồ thứ mấy nhân vật mặc trong video (1 = bộ đầu tiên xuất hiện; cảnh nào cùng bộ đồ thì cùng số).
+- wear: trang phục của nhân vật trong cảnh, ngắn gọn.
+- text: nguyên văn chữ hiện trên màn hình trong cảnh ("" nếu không có).
+- prompt: câu lệnh tiếng Anh của cảnh cho Veo 3 (bối cảnh, nhân vật, hành động theo thứ tự, camera, ánh sáng), BỎ phần tả quần áo vì trang phục lấy từ ảnh."""
+
+    def aff_look_reference(self, path=None, opts=None, ask=None):
+        """Step 1 of the tutorial: in the chosen Chrome profile, open gemini.google.com, upload the reference video and
+        ask the user's question as it is; Gemini splits the video into scenes by itself. A second message in the same
+        chat asks for those scenes as JSON. The chat stays open in Chrome so the user can check it. Each scene keeps
+        its prompt, its words on screen and its length, and gets an outfit: the reference's first outfit (before the
+        change) the model photo as it is, the others the lookbook's outfits in order."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = self._aff_opts(opts)
+        proj = self._look_load()
+        if not proj["items"]:
+            return {"ok": False, "error": "Add the products first."}
+        try:
+            root, profile = self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        path = self._ref_pick(path)
+        if not path:
+            return {"ok": False, "cancelled": True}
+        ask = (ask or "").strip() or self.LOOK_ASK
+
+        def log(m):
+            self._log("info", "affiliate", m)
+            self._emit("afLog", message=m)
+        log("Gemini (Chrome): uploading the reference video and asking…")
+        try:
+            with self._chrome_lock, labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log) as s:
+                for attempt in range(2):  # Gemini hangs now and then: a new chat (the page reloaded) once more
+                    s.gemini_chat_url = ""
+                    try:
+                        _answer, code = s.gemini_skill(None, ask, [path], timeout=420, followup=self.LOOK_JSON)
+                        break
+                    except labs.LabsError as ex:
+                        if attempt or "stalled" not in str(ex) and "did not finish" not in str(ex):
+                            raise
+                        log(f"{str(ex).splitlines()[0][:120]} - reloading Gemini and asking again")
+                chat = s.gemini_chat_url
+                if chat:
+                    s.keep_tab(chat)  # the chat stays open in Chrome for the user to check
+            out = smartcut._json_answer(code) if smartcut else None
+        except (labs.LabsError, OSError, ValueError) as ex:
+            return {"ok": False, "error": f"Gemini did not answer: {str(ex).splitlines()[0][:200]}"}
+        except Exception as ex:  # noqa: BLE001 - the answer is not JSON
+            return {"ok": False, "error": f"Gemini's answer has no readable JSON block ({type(ex).__name__}) - "
+                                          "look at the chat in Chrome and try again."}
+        raw = [c for c in ((out or {}).get("scenes") or []) if isinstance(c, dict) and str(c.get("prompt") or "").strip()]
+        if not raw:
+            return {"ok": False, "error": "Gemini did not answer with the scenes - look at the chat in Chrome and try again."}
+
+        def num(v, d):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return d
+        groups = []
+        for c in raw:
+            g = str(c.get("outfit") or "")
+            if g not in groups:
+                groups.append(g)
+        n = len(proj["items"])
+        scenes = []
+        for i, c in enumerate(raw):
+            g = groups.index(str(c.get("outfit") or ""))
+            if len(groups) > 1:  # the first outfit is "before": the model as she is; then the products in order
+                outfit = 0 if g == 0 else (g - 1) % n + 1
+            else:  # one outfit all along: the products take turns
+                outfit = i % n + 1
+            length = num(c.get("end"), 0) - num(c.get("start"), 0)
+            scenes.append({"prompt": str(c["prompt"]).strip(), "wear": str(c.get("wear") or "").strip(),
+                           "text": str(c.get("text") or "").replace("\\n", "\n").strip(), "outfit": outfit,
+                           "seconds": round(min(7.0, max(2.0, length if length > 0 else proj["seconds"])), 1)})
+        proj["scenes"] = scenes
+        texts = [sc["text"] for sc in scenes]
+        if any(texts):  # one paragraph per scene; "-" keeps a scene without text
+            proj["hook"] = "\n\n".join(t or "-" for t in texts).strip()
+        proj.update(reference=path, ask=ask, geminiChat=chat)
+        self._look_save(proj)
+        log(f"Gemini split the reference into {len(scenes)} scenes" + (f" - the chat: {chat}" if chat else ""))
+        return {**self._look_view(proj), "fromReference": len(scenes), "chat": chat}
+
+    def _look_scenes(self, proj):
+        """The scenes of the video: Gemini's (from the reference), else one per outfit with a default move."""
+        n = len(proj["items"])
+        scenes = [dict(sc) for sc in proj.get("scenes") or [] if isinstance(sc, dict)]
+        if not scenes:
+            scenes = [{"prompt": it.get("move") or affiliate.LOOK_MOVES[k % len(affiliate.LOOK_MOVES)], "wear": "",
+                       "text": "", "outfit": k + 1, "seconds": proj["seconds"]} for k, it in enumerate(proj["items"])]
+        for sc in scenes:
+            if not isinstance(sc.get("outfit"), int) or not 0 <= sc["outfit"] <= n:
+                sc["outfit"] = min(1, n)
+        return scenes
+
+    def aff_look_generate(self, hook, music, seconds, scenes, opts, redo=None, stage="video"):
+        """Make the lookbook in the tutorial's two steps. stage "photos": Flow dresses the model in each product (to
+        be checked); stage "video": Veo makes each outfit's clip from its checked photo, then music and the cut.
+        `scenes`: [{prompt, outfit, seconds}] as edited on the page. `redo`: ("look", k) for an outfit photo,
+        ("clip", k) for scene k's clip."""
+        if not affiliate:
+            return {"ok": False, "error": "Not available in this edition."}
+        opts = self._aff_opts(opts)
+        self.aff_save(opts)
+        proj = self._look_load()
+        if not proj["items"]:
+            return {"ok": False, "error": "Add the products to the lookbook first."}
+        if not (opts.get("modelPhoto") and os.path.isfile(opts["modelPhoto"])):
+            return {"ok": False, "error": "Choose the photo of your model first (on the right)."}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        try:
+            sec = min(6.0, max(2.0, float(seconds)))
+        except (TypeError, ValueError):
+            sec = affiliate.LOOK_SECONDS
+        proj["seconds"] = sec
+        cur = self._look_scenes(proj)
+        if isinstance(scenes, list) and len(scenes) == len(cur):
+            for sc, new in zip(cur, scenes):
+                if not isinstance(new, dict):
+                    continue
+                if str(new.get("prompt") or "").strip():
+                    sc["prompt"] = str(new["prompt"]).strip()
+                if isinstance(new.get("outfit"), int) and 0 <= new["outfit"] <= len(proj["items"]):
+                    sc["outfit"] = new["outfit"]
+                try:
+                    sc["seconds"] = round(min(7.0, max(2.0, float(new.get("seconds")))), 1)
+                except (TypeError, ValueError):
+                    pass
+            proj["scenes"] = cur
+        proj.update(hook=(hook or "").strip(), music=(music or "").strip(), seconds=sec, model=opts["modelPhoto"])
+        if isinstance(redo, list) and len(redo) == 2 and isinstance(redo[1], int):
+            key, size = ("lookTakes", len(proj["items"])) if redo[0] == "look" else ("sceneTakes", len(cur))
+            if 0 <= redo[1] < size:
+                takes = proj.setdefault(key, [])
+                takes.extend([0] * (size - len(takes)))
+                takes[redo[1]] += 1
+        self._look_save(proj)
+        if not self._run(self._look_task, opts, "photos" if stage == "photos" else "video"):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _look_task(self, opts, stage="video"):
+        """Flow dresses the model in each product, Veo 3.1 Lite makes a clip of each scene from its outfit photo (or
+        the model photo as it is), Flow's sparkle removed, Flow Music makes the track, ffmpeg cuts it all together."""
+        self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
+
+        def progress(text, value=None):
+            self._emit("afProgress", text=text, value=value)
+
+        def log(message):
+            self._log("info", "affiliate", message)
+            self._emit("afLog", message=message)
+        sha = lambda *parts: hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]  # noqa: E731
+        ffmpeg, ffprobe = self._tools()
+        proj = self._look_load()
+        folder = self._look_folder()
+        items = proj["items"]
+        n = len(items)
+        scenes = self._look_scenes(proj)
+        m = len(scenes)
+        lt = (proj.get("lookTakes") or []) + [0] * n
+        ct = (proj.get("sceneTakes") or []) + [0] * m
+        looks = [os.path.join(folder, f"look{k + 1}.jpg") for k in range(n)]
+        clips = [os.path.join(folder, f"scene{k + 1}.mp4") for k in range(m)]
+        lkeys = []
+        for k, it in enumerate(items):
+            prod = self._aff_load(it["folder"]).get("product") or {"title": it["title"]}
+            lkeys.append(sha(affiliate.look_outfit_prompt(prod), proj["model"], it["picks"], lt[k]))
+        # the scenes are a chain, as in one dance: scene 1 starts on its outfit photo (or the model photo), each
+        # next one on the frame where the one before is cut, dressed by Flow in its own outfit when that changes
+        outfit_pic = lambda o: proj["model"] if o == 0 else looks[o - 1]  # noqa: E731
+        outfit_key = lambda o: proj["model"] if o == 0 else lkeys[o - 1]  # noqa: E731
+        ckeys, prev = [], None
+        for k, sc in enumerate(scenes):
+            prev = sha(prev, outfit_key(sc["outfit"]), affiliate.look_clip_prompt(sc["prompt"], k > 0), ct[k],
+                       scenes[k - 1]["seconds"] if k else None)
+            ckeys.append(prev)
+        offsets = [1.0] + [affiliate.LOOK_CHAIN_START] * (m - 1)
+        old_l = (proj.get("lookKeys") or []) + [None] * n
+        old_c = (proj.get("sceneKeys") or []) + [None] * m
+        need_look = [k for k in range(n) if not os.path.isfile(looks[k]) or old_l[k] != lkeys[k]]
+        need_clip = [k for k in range(m) if not os.path.isfile(clips[k]) or old_c[k] != ckeys[k]]
+        if need_clip:  # a scene made again moves the cut frame: the ones after it follow
+            need_clip = list(range(need_clip[0], m))
+        music = os.path.join(folder, "music.wav")
+        mkey = sha(proj["music"])
+        need_music = bool(proj["music"]) and (not os.path.isfile(music) or proj.get("musicKey") != mkey)
+        if stage == "video" and need_look:  # the tutorial checks the dressed model before Veo spends credits
+            raise RuntimeError("Outfit photo " + ", ".join(str(k + 1) for k in need_look) + " is not made or no longer "
+                               "matches its product: press 3 · Dress the model and check the photos first.")
+        if stage == "photos":
+            need_clip, need_music = [], False
+        root, profile = self._story_profile(opts)
+        with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+            url = None
+            if need_look or need_clip:
+                url = s.flow_open(proj.get("flowProject"))
+                proj["flowProject"] = url
+                self._look_save(proj)
+            for j, k in enumerate(need_look):
+                s.check()
+                it = items[k]
+                prod = self._aff_load(it["folder"]).get("product") or {"title": it["title"]}
+                progress(f"Flow dresses your model in outfit {k + 1}/{n}…", 0.05 + 0.25 * j / max(1, len(need_look)))
+                raw = looks[k][:-4] + "_drawn.jpg"
+                if os.path.isfile(raw):
+                    os.remove(raw)
+                _, failed = s.flow_pictures([(self._flow_take(affiliate.look_outfit_prompt(prod)), raw)],
+                                            refs=[proj["model"]] + it["picks"],
+                                            project_url=url, ratio="9:16", all_refs=True)
+                if failed or not os.path.isfile(raw):
+                    raise RuntimeError(f"Flow could not draw outfit {k + 1} ({it['title']}).")
+                os.replace(raw, looks[k])
+                affiliate.remove_sparkle(looks[k])
+                lk = (proj.get("lookKeys") or []) + [None] * n
+                lk[k] = lkeys[k]
+                proj["lookKeys"] = lk[:n]
+                self._look_save(proj)
+                self._emit("afLook", index=k, look=affiliate.thumb(looks[k]))
+            for j, k in enumerate(need_clip):
+                s.check()
+                start = outfit_pic(scenes[k]["outfit"])
+                if k:  # the frame where scene k-1 is cut, in scene k's outfit
+                    a, ln = affiliate.look_cut(affiliate._duration(ffprobe, clips[k - 1]), scenes[k - 1]["seconds"],
+                                               offsets[k - 1])
+                    start = affiliate.grab_frame(ffmpeg, clips[k - 1], a + ln - 0.04,
+                                                 os.path.join(folder, f"scene{k + 1}_frame.jpg"))
+                    if scenes[k]["outfit"] != scenes[k - 1]["outfit"]:
+                        progress(f"Flow dresses the cut frame in scene {k + 1}'s outfit…", 0.3 + 0.5 * j / max(1, len(need_clip)))
+                        dressed = os.path.join(folder, f"scene{k + 1}_start.jpg")
+                        raw = dressed[:-4] + "_drawn.jpg"
+                        if os.path.isfile(raw):
+                            os.remove(raw)
+                        _, failed = s.flow_pictures([(self._flow_take(affiliate.look_redress_prompt()), raw)],
+                                                    refs=[start, outfit_pic(scenes[k]["outfit"])], project_url=url,
+                                                    ratio="9:16", all_refs=True)
+                        if failed or not os.path.isfile(raw):
+                            raise RuntimeError(f"Flow could not dress the cut frame of scene {k + 1}.")
+                        os.replace(raw, dressed)
+                        affiliate.remove_sparkle(dressed)
+                        start = dressed
+                progress(f"Veo makes scene {k + 1}/{m} ({self.AFF_CREDITS} credits)…", 0.3 + 0.5 * j / max(1, len(need_clip)))
+                if os.path.isfile(clips[k]):
+                    os.remove(clips[k])
+                s.flow_video(start, affiliate.look_clip_prompt(scenes[k]["prompt"], k > 0), clips[k], self.AFF_MODEL,
+                             self.AFF_CREDITS)
+                if affiliate.strip_watermark(ffmpeg, ffprobe, clips[k], log):
+                    log(f"Removed Flow's sparkle from scene {k + 1}")
+                ck = (proj.get("sceneKeys") or []) + [None] * m
+                ck[k] = ckeys[k]
+                proj["sceneKeys"] = ck[:m]
+                self._look_save(proj)
+                self._emit("afScene", index=k, clip=affiliate.thumb(clips[k]))
+            if need_music:
+                progress("Flow Music makes the track…", 0.85)
+                if os.path.isfile(music):
+                    os.remove(music)
+                s.music(proj["music"], music)
+                proj["musicKey"] = mkey
+                self._look_save(proj)
+        if stage == "photos":
+            self._emit("afPhotos", count=n)
+            return
+        progress("Cutting the lookbook together…", 0.95)
+        dst = editor.unique_output(folder, safe_name(f"Lookbook - {items[0]['title']}", fallback="Lookbook", limit=80))
+        affiliate.look_stitch(ffmpeg, ffprobe, clips, dst, proj["hook"], music if proj["music"] else None,
+                              [sc["seconds"] for sc in scenes], offsets)
+        proj["video"] = dst
+        self._look_save(proj)
+        title = f"Lookbook: {n} outfits"
+        self._log("success", "affiliate", f"{title}: video made", dst)
+        self._notify("Lookbook video finished", title)
+        self._emit("afDone", path=dst, name=os.path.basename(dst), title=items[0]["title"])
 
     # ---------- Cast: classic film cast "then and now" videos (cast.py) ----------
     CAST_DEFAULTS = {"profile": "", "voice": "Riko", "voiceStyle": "Confident documentary narrator for a classic-Hollywood "
@@ -3110,6 +4525,13 @@ class Api:
         sheets = cast.review_sheets(plan, folder)
         log(f"Review sheets: {os.path.dirname(sheets[0])} ({len(sheets)} pictures)" if sheets else "No review sheets")
         self._cast_planner = (pkg["title"], planner)
+        try:  # keep the Vietnamese lines of the last plan: a line with the same words is not translated again
+            old = {p.get("text"): p["vi"] for p in self._cast_project(pkg["title"]).get("plan") or [] if p.get("vi")}
+        except (OSError, ValueError):
+            old = {}
+        for p in plan:
+            if old.get(p.get("text")):
+                p["vi"] = old[p["text"]]
         self._cast_write(folder, {"title": pkg["title"], "script": script, "voice": opts["voice"],
                                   "voiceStyle": opts["voiceStyle"], "package": pkg, "words": [list(w) for w in words],
                                   "plan": plan, "thumbs": thumbs})
@@ -3164,27 +4586,33 @@ class Api:
             chunk = [" ".join(line.split())] if line is not None else []
         return out
 
-    def _cast_vi(self, plan, log=lambda _m: None):
+    def _cast_vi(self, plan, log=lambda _m: None, saved=lambda: None):
         """Each piece's `vi`: its narration in Vietnamese, shown under the words in the plan. Pieces that have one
-        keep it. True when anything was added."""
+        keep it. The Gemini skill (grabber-translator, then the API keys) goes first, 40 lines a request, and
+        `saved()` runs after each request so the lines are kept even if the app closes; Google / MyMemory only
+        for lines Gemini did not answer. True when anything was added."""
         todo = [p for p in plan if p.get("text") and not p.get("vi")]
         if not todo:
             return False
-        got = self._vi_lines([p["text"] for p in todo], log)
-        left = [k for k, line in enumerate(got) if not line]
-        keys = gemini_keys()
-        if left and keys:   # Google and MyMemory both down or out of quota: Gemini, when there is a key
-            log(f"Vietnamese lines: {len(left)} left, asking Gemini")
-            for a in range(0, len(left), 40):
-                part = left[a:a + 40]
-                more = smartcut.translate_lines(keys, [todo[k]["text"] for k in part], "vi", log) or []
-                for k, line in zip(part, more):
-                    got[k] = line
         added = False
-        for p, line in zip(todo, got):
-            if line:
-                p["vi"] = line
-                added = True
+        keys = gemini_keys()
+        if smartcut and (gemini_web.ready() or keys):
+            for a in range(0, len(todo), 40):
+                part = todo[a:a + 40]
+                more = smartcut.translate_lines(keys, [p["text"] for p in part], "vi", log) or []
+                for p, line in zip(part, more):
+                    if line:
+                        p["vi"] = line
+                        added = True
+                if more:
+                    saved()
+        left = [p for p in todo if not p.get("vi")]
+        if left:   # Gemini off or did not answer: Google, then MyMemory
+            log(f"Vietnamese lines: {len(left)} left, asking Google Translate")
+            for p, line in zip(left, self._vi_lines([p["text"] for p in left], log)):
+                if line:
+                    p["vi"] = line
+                    added = True
         if not added:
             log("Vietnamese lines: no translation service answered")
         return added
@@ -3199,21 +4627,69 @@ class Api:
             try:
                 with self._cast_vi_lock:
                     plan = self._cast_project(title).get("plan") or []
-                    if not self._cast_vi(plan, lambda m: self._log("warn", "cast", f"{title}: {m}")):
-                        return
-                    # Gemini takes a while: merge into the project as it is now (a Change may have saved meanwhile)
-                    proj = self._cast_project(title)
-                    vi = {(p["t0"], p.get("text")): p["vi"] for p in plan if p.get("vi")}
-                    for p in proj.get("plan") or []:
-                        p.setdefault("vi", vi.get((p["t0"], p.get("text")), ""))
-                        if not p["vi"]:
-                            p.pop("vi")
-                    self._cast_write(self._cast_folder(title), proj)
-                    self._emit("caVi", title=title, vi=[p.get("vi", "") for p in proj["plan"]])
+
+                    def save():
+                        # Gemini takes a while: merge into the project as it is now (a Change may have saved meanwhile)
+                        proj = self._cast_project(title)
+                        vi = {(p["t0"], p.get("text")): p["vi"] for p in plan if p.get("vi")}
+                        for p in proj.get("plan") or []:
+                            p.setdefault("vi", vi.get((p["t0"], p.get("text")), ""))
+                            if not p["vi"]:
+                                p.pop("vi")
+                        self._cast_write(self._cast_folder(title), proj)
+                        self._emit("caVi", title=title, vi=[p.get("vi", "") for p in proj["plan"]])
+
+                    if self._cast_vi(plan, lambda m: self._log("warn", "cast", f"{title}: {m}"), save):
+                        save()
             except (OSError, ValueError, KeyError) as ex:
                 self._log("error", "cast", f"{title}: Vietnamese lines not made", str(ex))
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True}
+
+    CAST_VI_PROMPT = ("Translate these spoken lines of a video into natural spoken Vietnamese. Keep them short and "
+                      "casual like someone talking. Answer with the lines only, one per line, each starting with its "
+                      "number in square brackets exactly as given, e.g. [12] ...\n\n")
+
+    def cast_vi_prompt(self, title):
+        """Translate by hand: a prompt with the plan's lines that have no Vietnamese yet, numbered by piece, to paste
+        in Gemini (or any chat)."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        try:
+            plan = self._cast_project(title).get("plan") or []
+        except (OSError, ValueError) as ex:
+            return {"ok": False, "error": str(ex)}
+        todo = [(i, " ".join(p["text"].split())) for i, p in enumerate(plan) if p.get("text") and not p.get("vi")]
+        if not todo:  # all done: give every line, so a bad translation can be fixed the same way
+            todo = [(i, " ".join(p["text"].split())) for i, p in enumerate(plan) if p.get("text")]
+        return {"ok": True, "count": len(todo), "total": sum(1 for p in plan if p.get("text")),
+                "prompt": self.CAST_VI_PROMPT + "\n".join(f"[{i}] {t}" for i, t in todo)}
+
+    def cast_vi_apply(self, title, text):
+        """Put the pasted answer to cast_vi_prompt into the plan ("[12] ..." lines) and save it."""
+        if not cast:
+            return {"ok": False, "error": "Not available in this edition."}
+        got = {}
+        for line in (text or "").splitlines():
+            m = re.match(r"^\s*[*_-]*\s*\[(\d+)\]\s*[*_]*\s*[.:)-]?\s*(.+?)\s*$", line)
+            if m and m.group(2):
+                got[int(m.group(1))] = m.group(2)
+        if not got:
+            return {"ok": False, "error": "No “[number] line” found in the text. Paste Gemini's whole answer."}
+        try:
+            with self._cast_vi_lock:
+                proj = self._cast_project(title)
+                plan = proj.get("plan") or []
+                n = 0
+                for i, line in got.items():
+                    if 0 <= i < len(plan) and plan[i].get("text"):
+                        plan[i]["vi"] = line
+                        n += 1
+                self._cast_write(self._cast_folder(title), proj)
+        except (OSError, ValueError) as ex:
+            return {"ok": False, "error": str(ex)}
+        self._emit("caVi", title=title, vi=[p.get("vi", "") for p in plan])
+        return {"ok": True, "applied": n, "left": sum(1 for p in plan if p.get("text") and not p.get("vi"))}
 
     def cast_change(self, title, index):
         """Another picture for one piece of the plan (the Change button under its preview)."""
@@ -3366,7 +4842,7 @@ class Api:
         duration = cast.render(ffmpeg, proj["plan"], proj["words"], os.path.join(folder, "voice.wav"), dst,
                                os.path.join(folder, "_work"), opts["captions"],
                                lambda v: progress("Putting the video together…", v), self._edit_cancel.is_set,
-                               eyes=self._cast_eyes())
+                               eyes=self._cast_eyes(), kind=proj.get("package", {}).get("kind", "cast"))
         proj = self._cast_project(title)  # the Short is cut from this video
         proj["video"] = dst
         self._cast_write(folder, proj)
@@ -3379,8 +4855,7 @@ class Api:
         self._emit("caDone", path=dst, name=os.path.basename(dst), duration=duration, title=title)
 
     def cast_thumbnail(self, title, opts):
-        """A YouTube thumbnail: Flow draws the actors then & now on the film's set (wings and a halo for those who
-        died), then the title goes on in the channel's font."""
+        """YouTube thumbnails: split then & now pictures, one actor each (Film tab: cut from the film's scenes)."""
         if not cast:
             return {"ok": False, "error": "Not available in this edition."}
         opts = {**self.CAST_DEFAULTS, **(opts or {})}
@@ -3394,38 +4869,40 @@ class Api:
                 return {"ok": False, "error": "Another task is running."}
             return {"ok": True}
         try:
-            self._cast_thumbnail_kit(title)
+            proj = self._cast_project(title)
+            cast.split_thumbnail_pairs(proj["package"], proj["plan"])
         except (OSError, ValueError, KeyError):
             return {"ok": False, "error": "Find the clips and make the plan first."}
         except cast.CastError as ex:
             return {"ok": False, "error": str(ex)}
-        try:
-            self._story_profile(opts)
-        except RuntimeError as ex:
-            return {"ok": False, "error": str(ex)}
-        if not self._run(self._cast_thumbnail_task, title, opts):
+        if not self._run(self._cast_split_thumbnail_task, title):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
-    def cast_short(self, title, short=None):
-        """A vertical Short of the best lines (the package's "short" list) cut from the rendered video. `short`: the
-        list of the package now in the tab, kept in the project (pasting it again would make the plan again)."""
-        if not cast:
+    def cast_short(self, title, short=None, opts=None):
+        """The "then & now" Short: a spoken hook, then every actor's film picture and age, a wipe, and today's picture
+        and age. `short`: the package's "short" ({"hook", "cast"}) now in the tab, kept in the project (pasting it
+        again would make the plan again); `opts`: the tab's voice settings, for the hook."""
+        if not castshort:
             return {"ok": False, "error": "Not available in this edition."}
         try:
             proj = self._cast_project(title)
         except (OSError, ValueError):
             return {"ok": False, "error": "Find the clips and make the plan first."}
-        short = [str(q).strip() for q in short or [] if str(q).strip()] or proj["package"].get("short") or []
-        if not short:
-            return {"ok": False, "error": 'The package has no "short" list: add the best lines of the script '
-                                          '(40-50 s in all) as "short": ["…", "…"] and paste it again.'}
-        if not self._cast_video(title, proj):
-            return {"ok": False, "error": "Render the video first: the Short is cut from it."}
-        if proj["package"].get("short") != short:
+        try:
+            castshort.lineup(proj["package"] if not isinstance(short, dict) else dict(proj["package"], short=short),
+                             proj["plan"])
+        except castshort.ShortError as ex:
+            return {"ok": False, "error": str(ex)}
+        if isinstance(short, dict) and proj["package"].get("short") != short:
             proj["package"]["short"] = short
             self._cast_write(self._cast_folder(title), proj)
-        if not self._run(self._cast_short_task, title):
+        opts = {**self.CAST_DEFAULTS, **(load_settings().get("cast") or {}), **(opts or {})}
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._cast_short_task, title, opts):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True}
 
@@ -3437,58 +4914,142 @@ class Api:
         videos = [os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(".mp4")]
         return max(videos, key=os.path.getmtime) if videos else ""
 
-    def _cast_short_task(self, title):
+    def _cast_short_hook(self, folder, pkg, opts, log, progress, cancel):
+        """The hook's voice (AI Studio, made again only when its words or voice change) and its word timing."""
+        work = os.path.join(folder, "_work", "short")
+        os.makedirs(work, exist_ok=True)
+        text = castshort.hook_text(pkg)
+        voice, key_file = os.path.join(work, "hook_voice.wav"), os.path.join(work, "hook_voice.json")
+        key = [text, opts["voice"], opts["voiceStyle"]]
+        try:
+            with open(key_file, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        if old.get("key") != key or not os.path.isfile(voice):
+            progress("Short: the hook's voice in AI Studio…", None)
+            root, profile = self._story_profile(opts)
+            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
+                s.tts(text, voice, opts["voice"], opts["voiceStyle"])
+            progress("Short: timing the hook…", None)
+            _, words = self._stick_words(voice, log, "en")
+            words = [list(w) for w in whatif.spell_words(words, text)]
+            with open(key_file, "w", encoding="utf-8") as f:
+                json.dump({"key": key, "words": words}, f, ensure_ascii=False)
+        else:
+            words = old["words"]
+        log(f"Short hook: {text}")
+        return voice, [tuple(w) for w in words]
+
+    def _cast_short_picture(self, folder, proj):
+        """What the hook pans across, and whether it is a thumbnail with its title on: the package's
+        `short.picture`, else the video's thumbnail (the newest made in the app, else "<film> - thumbnail.jpg"
+        beside the packages), else a wide scene of the film, else the first actor's film picture."""
+        pkg, short = proj["package"], proj["package"].get("short")
+        mine = short.get("picture") if isinstance(short, dict) else ""
+        if mine and os.path.isfile(mine):
+            return mine, "thumbnail" in os.path.basename(mine).lower()
+        made = [os.path.join(folder, f) for f in os.listdir(folder)
+                if "thumbnail" in f.lower() and f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+        packed = os.path.join(os.path.dirname(folder), "packages", f"{pkg['film']} - thumbnail.jpg")
+        if made or os.path.isfile(packed):
+            return (max(made, key=os.path.getmtime) if made else packed), True
+        work = os.path.join(folder, "_work", "thumbnail")
+        try:
+            set_pic = cast.thumbnail_refs(pkg, proj["plan"], work, proj.get("words"))[1]
+        except cast.CastError:
+            set_pic = ""
+        return set_pic or castshort.lineup(pkg, proj["plan"])[0][1], False
+
+    def _cast_short_task(self, title, opts):
         self._edit_cancel.clear()
+        cancel = self._edit_cancel.is_set
         progress, log = self._cast_logger()
         ffmpeg, _ = self._tools()
         folder = self._cast_folder(title)
         proj = self._cast_project(title)
-        src = self._cast_video(title, proj)
-        log(f"Short: cut from {os.path.basename(src)}")
-        progress("Short: getting the face finder…", None)
+        voice, words = self._cast_short_hook(folder, proj["package"], opts, log, progress, cancel)
+        picture, titled = self._cast_short_picture(folder, proj)
+        log(f"Short: the hook pans across {os.path.basename(picture)}")
         yunet = smartcut.ensure_yunet(os.path.join(facebook.DATA_DIR, "models"))
+        thens = self._cast_short_thens(folder, proj, progress)
         dst = editor.unique_output(os.path.join(folder, "Shorts"), f"{safe_name(title, fallback='Cast', limit=100)} Short")
-        length = cast.make_short(ffmpeg, proj["plan"], proj["words"], proj["package"]["short"], src, dst,
-                                 os.path.join(folder, "_work", "short"), yunet,
-                                 lambda v: progress("Short: cutting the best lines…", v), self._edit_cancel.is_set)
+        length = castshort.make(ffmpeg, proj["package"], proj["plan"], voice, words, picture, dst,
+                                os.path.join(folder, "_work", "short"), yunet,
+                                lambda v: progress("Short: then & now…", v), cancel, log, titled, thens)
         log(f"Short saved: {os.path.basename(dst)} ({length:.0f} s)")
         self._log("success", "cast", f"{title}: {length:.0f} s Short made", dst)
         progress(f"Short ready · {length:.0f} s", 1)
         self._emit("caShort", path=dst, name=os.path.basename(dst), duration=length)
 
-    def _cast_thumbnail_task(self, title, opts):
+    def _cast_short_thens(self, folder, proj, progress):
+        """{actor id: their clearest close-up in the film} for the Short's THEN pictures: the ending's THEN is often a
+        frame with the actor turned away or small in a wide shot."""
+        import cv2
+        pkg = proj["package"]
+        try:
+            with open(os.path.join(folder, "sources.json"), encoding="utf-8") as f:
+                sources = json.load(f)
+        except (OSError, ValueError):
+            sources = {}
+        progress("Short: looking for each actor's clearest face in the film…", None)
+        eyes = self._cast_eyes()
+        eyes.learn({c["id"]: cast.photo_files(sources, c["id"]) for c in pkg["cast"]})
+        work = os.path.join(folder, "_work", "short_then")
+        os.makedirs(work, exist_ok=True)
+        ending = {p["who"]: p["then"] for p in proj["plan"]
+                  if p.get("kind") == "thenNow" and p.get("who") and p.get("then") and os.path.isfile(p["then"])}
+        picked = (pkg.get("short") or {}).get("then") if isinstance(pkg.get("short"), dict) else None
+        out = {}
+        for c in pkg["cast"]:
+            if os.path.isfile((picked or {}).get(c["name"]) or ""):
+                out[c["id"]] = picked[c["name"]]  # chosen by hand: {"then": {name: picture}} in the Short
+                continue
+            if not eyes.refs.get(c["id"]):
+                continue  # their face is unknown: a "better" frame could be someone else
+            old = cast.imread(ending[c["id"]]) if c["id"] in ending else None
+            faces = sorted(eyes.faces(old, 0.8), key=lambda f: -f[1]) if old is not None else []
+            share = faces[0][1] if faces and eyes.who_is(faces[0][0])[0] == c["id"] else 0
+            if len(faces) > 1 and faces[1][1] > 0.4 * faces[0][1]:
+                share = 0  # two big faces: the Short's crop may land on the other one
+            img = cast.best_film_face(pkg, proj["plan"], c, eyes)
+            new = sorted(eyes.faces(img, 0.8), key=lambda f: -f[1]) if img is not None else []
+            if new and new[0][1] > share * 1.3:  # a clearly bigger face of them than the ending's THEN
+                out[c["id"]] = os.path.join(work, f"{c['id']}.jpg")
+                cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tofile(out[c["id"]])
+        return out
+
+    def _cast_split_thumbnail_task(self, title):
+        """Cast tab: split then & now thumbnails, one actor each (film still | a shocking later photo, red arrow,
+        the years big), no Flow. The user keeps the best one."""
         self._edit_cancel.clear()
-        cancel = self._edit_cancel.is_set
         progress, log = self._cast_logger()
         ffmpeg, _ = self._tools()
-        progress("Thumbnail: putting the references together…", None)
-        work, prompt, refs, who, set_pic = self._cast_thumbnail_kit(title)
-        log(f"Thumbnail: {', '.join(c['name'] + (' (wings and halo)' if c.get('died') else '') for c in who)}"
-            + ("" if set_pic or len(who) == 1 else " - no scene of the film itself in the plan, Flow imagines the set"))
-        raw = os.path.join(work, "drawn.jpg")
-        root, profile = self._story_profile(opts)
+        folder = self._cast_folder(title)
+        proj = self._cast_project(title)
+        pkg = proj["package"]
         try:
-            if os.path.isfile(raw):
-                os.remove(raw)
-            with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, cancel) as s:
-                progress("Thumbnail: Flow draws it…", None)
-                _, failed = s.flow_pictures([(prompt, raw)], refs=refs, ratio="16:9", all_refs=True)
-            if failed or not os.path.isfile(raw):
-                raise RuntimeError("Flow could not draw the thumbnail")
-        except (labs.LabsError, RuntimeError) as ex:
-            if cancel():
-                raise
-            # Flow changed its page (or would not draw): the user makes the picture in Flow by hand from the same
-            # prompt and references, then gives it back with "Use my picture"
-            why = str(ex).split(" | ")[0]
-            log(f"Thumbnail: {why} - make the picture in Flow yourself from the prompt and references shown")
-            self._log("error", "cast", f"{title}: thumbnail not drawn ({why}), shown to make by hand", str(ex))
-            progress("Thumbnail: make the picture in Flow yourself, then Use my picture", 0)
-            self._emit("caThumbManual", title=title, prompt=prompt, error=why,
-                       refs=[{"path": r, "url": self._media.url_for(r), "name": os.path.basename(r)} for r in refs])
-            return
-        self._cast_thumbnail_finish(title, raw, log)
-        progress("Thumbnail ready", 1)
+            with open(os.path.join(folder, "sources.json"), encoding="utf-8") as f:
+                sources = json.load(f)
+        except (OSError, ValueError):
+            sources = {}
+        eyes = self._cast_eyes()
+        eyes.learn({c["id"]: cast.photo_files(sources, c["id"]) for c in pkg["cast"]})
+        work = os.path.join(folder, "_work", "thumbnail")
+        paths = []
+        for k, (actor, pair) in enumerate(cast.split_thumbnail_pairs(pkg, proj["plan"])):
+            progress(f"Thumbnail: {actor['name']}…", k / cast.SPLIT_THUMBS)
+            now = cast.shock_photo(actor, (sources.get(actor["id"]) or {}).get("photos") or [], eyes, pkg.get("year"))
+            dst = editor.unique_output(folder, safe_name(f"{title} thumbnail - {actor['name']}", fallback="Cast",
+                                                         limit=120), ".jpg")
+            then = cast.best_film_face(pkg, proj["plan"], actor, eyes)
+            cast.split_thumbnail(ffmpeg, pair, actor, pkg, dst, work, now, eyes, then)
+            log(f"Thumbnail saved: {os.path.basename(dst)}"
+                + (f" (now: {os.path.basename(now)})" if now else " (now: the plan's ending)"))
+            paths.append(dst)
+        self._log("success", "cast", f"{title}: {len(paths)} thumbnails made", paths[0])
+        progress(f"{len(paths)} thumbnails ready", 1)
+        self._emit("caThumb", path=paths[0], name=os.path.basename(paths[0]))
 
     def _film_thumbnail_task(self, title):
         """Film tab: thumbnails cut from the film's own scenes in the plan (Phê Phim style), no Flow."""
@@ -4305,9 +5866,99 @@ class Api:
         except editor.Cancelled:
             self._emit("editCancelled")
             return
+        self._emit("editProgress", value=None, text="Checking the video (black frames, silence, clipping)…")
+        try:
+            quiet, t = [], 0.0  # the intro's picture cards are silent on purpose
+            for p in spec.get("prepend") or []:
+                if os.path.splitext(p)[1].lower() not in editor.IMAGE_EXTS:
+                    break
+                t += float(spec.get("imageSeconds") or 3)
+            if t:
+                quiet.append((0.0, t))
+            qc = editor.quality_check(ffmpeg, ffprobe, res["path"], quiet=quiet)
+        except (OSError, RuntimeError, ValueError) as ex:
+            qc = {"ok": False, "issues": [f"Could not check the video: {ex}"]}
         self._emit("editDone", path=res["path"], name=os.path.basename(res["path"]),
-                   encoder=res["encoder"], width=res["width"], height=res["height"])
+                   encoder=res["encoder"], width=res["width"], height=res["height"], qc=qc)
         self._notify("Export finished", os.path.basename(res["path"]))
+
+    def editor_clips(self, paths=None):
+        """Intro / outro items (file dialog when no paths): videos, or pictures shown as cards."""
+        if not paths:
+            picked = self._window.create_file_dialog(
+                webview.FileDialog.OPEN, allow_multiple=True,
+                file_types=("Videos and pictures (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+            if not picked:
+                return []
+            paths = list(picked)
+        ffprobe, items = self._tools()[1], []
+        for p in paths:
+            if os.path.splitext(p)[1].lower() in editor.IMAGE_EXTS and os.path.isfile(p):
+                items.append({"ok": True, "path": p, "name": os.path.basename(p), "duration": None, "image": True})
+                continue
+            try:
+                i = editor.probe(ffprobe, p)
+                items.append({"ok": True, "path": p, "name": os.path.basename(p), "duration": i["duration"]})
+            except (OSError, RuntimeError, ValueError) as ex:
+                items.append({"ok": False, "path": p, "name": os.path.basename(p), "error": str(ex)})
+        return items
+
+    def editor_voice(self, text, voice=None, style=None):
+        """A voiceover read in AI Studio (the Cast tab's Chrome profile and voice): "edVoice" event when done."""
+        text = (text or "").strip()
+        if len(text) < 2:
+            return {"ok": False, "error": "Write the words to read first."}
+        opts = {**self.CAST_DEFAULTS, **(load_settings().get("cast") or {})}
+        opts["voice"] = (voice or "").strip() or opts["voice"]
+        opts["voiceStyle"] = style if style is not None else opts["voiceStyle"]
+        try:
+            self._story_profile(opts)
+        except RuntimeError as ex:
+            return {"ok": False, "error": str(ex)}
+        if not self._run(self._editor_voice_task, text, opts):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _editor_voice_task(self, text, opts):
+        self._edit_cancel.clear()
+        folder = os.path.join(facebook.DATA_DIR, "editor_voice")
+        os.makedirs(folder, exist_ok=True)
+        dst = os.path.join(folder, time.strftime("voice_%Y%m%d_%H%M%S.wav"))
+        log = lambda m: self._log("info", "editor", m)  # noqa: E731
+        self._emit("editProgress", value=None, text=f"AI Studio reads the voiceover ({opts['voice']})…")
+        root, profile = self._story_profile(opts)
+        with labs.Session(root, profile, os.path.join(facebook.DATA_DIR, "story_shots"), log, self._edit_cancel.is_set) as s:
+            s.tts(text, dst, opts["voice"], opts["voiceStyle"])
+        info = editor.probe_audio(self._tools()[1], dst)
+        self._emit("editProgress", value=1, text="Voiceover ready")
+        self._emit("edVoice", path=dst, name=os.path.basename(dst), duration=info["duration"], url=self._media.url_for(dst),
+                   text=text)
+
+    def editor_transcribe(self, path, language=None):
+        """The words spoken in a video or audio file, for subtitles: "edWords" event with [[start, end, word]]."""
+        if not smartcut:
+            return {"ok": False, "error": "Auto subtitles need the owner edition (local speech recognition)."}
+        if not path or not os.path.isfile(path):
+            return {"ok": False, "error": "File not found."}
+        if not self._run(self._editor_transcribe_task, path, language or None):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _editor_transcribe_task(self, path, language):
+        self._edit_cancel.clear()
+        ffmpeg = self._tools()[0]
+        wav = os.path.join(facebook.DATA_DIR, "editor_listen.wav")
+        self._emit("editProgress", value=None, text="Listening to the speech…")
+        r = editor._run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", wav])
+        if r.returncode != 0:
+            raise RuntimeError("This file has no sound to listen to.")
+        log = lambda m: self._log("info", "editor", m)  # noqa: E731
+        segs, _ = smartcut.transcribe(wav, "small", os.path.join(facebook.DATA_DIR, "models"), language,
+                                      lambda v: self._emit("editProgress", value=v, text=f"Listening… {round((v or 0) * 100)}%"),
+                                      self._edit_cancel.is_set, log)
+        words = [[w["start"], w["end"], w["word"].strip()] for seg in segs for w in seg["words"] if w["word"].strip()]
+        self._emit("editProgress", value=1, text=f"Heard {len(words)} words")
+        self._emit("edWords", path=path, words=words)
 
     def strip_files(self, paths=None):
         """Remove metadata from files in place (no re-encode). Opens a multi-select dialog when no paths."""
@@ -4324,6 +5975,173 @@ class Api:
         if not self._run(self._strip_task, paths):
             return {"ok": False, "error": "Another task is running."}
         return {"ok": True, "count": len(paths)}
+
+    def wm_pick(self, paths=None):
+        """Pictures / videos for the Watermark tab (dialog when no paths): each with its size and a preview frame."""
+        if not watermark:
+            return {"ok": False, "error": "Not available in this edition."}
+        if not paths:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True, file_types=(
+                "Videos and pictures (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.avi;*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            paths = list(picked)
+        import base64
+        import cv2
+        ffmpeg, ffprobe = self._tools()
+        files, failed = [], []
+        for p in paths:
+            kind = watermark.kind_of(p or "")
+            if not kind or not os.path.isfile(p):
+                failed.append(os.path.basename(p or ""))
+                continue
+            try:
+                if kind == "video":
+                    info = watermark.probe(ffprobe, p)
+                    img = watermark.video_frame(ffmpeg, p, min(1.0, info["duration"] / 2))
+                else:
+                    img = watermark.read_image(p)
+                    info = {"duration": 0}
+                h, w = img.shape[:2]
+                scale = min(1.0, 900 / max(w, h))
+                small = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else img
+                ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                files.append({"path": p, "name": os.path.basename(p), "kind": kind, "width": w, "height": h,
+                              "duration": info["duration"], "preview": "data:image/jpeg;base64," + base64.b64encode(buf).decode()})
+            except (OSError, ValueError, RuntimeError) as ex:
+                failed.append(f"{os.path.basename(p)}: {ex}")
+        return {"ok": bool(files), "files": files, "failed": failed, "error": "" if files else "Can't read these files."}
+
+    def wm_run(self, items, auto=True):
+        """Remove the watermark from each item {path, boxes} (boxes as fractions of the frame); the result is saved
+        next to the file as "<name> (no watermark)"."""
+        if not watermark:
+            return {"ok": False, "error": "Not available in this edition."}
+        jobs = [(i, it["path"], it.get("boxes") or []) for i, it in enumerate(items or []) if os.path.isfile(it.get("path") or "")]
+        if not jobs:
+            return {"ok": False, "error": "Add a picture or a video first."}
+        if not auto and not any(b for _, _, b in jobs):
+            return {"ok": False, "error": "Draw a box over the watermark, or tick Find the Gemini sparkle."}
+        self._edit_cancel.clear()
+        if not self._run(self._wm_task, jobs, bool(auto)):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _wm_task(self, jobs, auto):
+        ffmpeg, ffprobe = self._tools()
+        done, failed = 0, []
+        for n, (idx, path, boxes) in enumerate(jobs):
+            if self._edit_cancel.is_set():
+                self._emit("wmItem", index=idx, state="cancelled", pct=0)
+                continue
+            stem, ext = os.path.splitext(path)
+            dst = f"{stem} (no watermark){ext if watermark.kind_of(path) == 'image' else '.mp4'}"
+            log = lambda m, _p=path: self._log("info", "watermark", f"{os.path.basename(_p)}: {m}")
+            self._emit("wmItem", index=idx, state="working", pct=0)
+            try:
+                if watermark.kind_of(path) == "image":
+                    watermark.clean_image(path, dst, boxes, auto, log)
+                else:
+                    def prog(f, _i=idx, _n=n):
+                        self._emit("wmItem", index=_i, state="working", pct=int(f * 100))
+                        self._emit("editProgress", value=(_n + f) / len(jobs), text=f"Removing the watermark {_n + 1}/{len(jobs)}…")
+                    watermark.clean_video(ffmpeg, ffprobe, path, dst, boxes, auto, log, prog, self._edit_cancel.is_set)
+                done += 1
+                self._emit("wmItem", index=idx, state="done", pct=100, output=dst)
+            except watermark.Cancelled:
+                self._emit("wmItem", index=idx, state="cancelled", pct=0)
+            except Exception as ex:  # noqa: BLE001 - keep going with the other files
+                failed.append(f"{os.path.basename(path)}: {ex}")
+                self._log("error", "watermark", f"{os.path.basename(path)}: {ex}", traceback.format_exc())
+                self._emit("wmItem", index=idx, state="failed", pct=0, error=str(ex)[:200])
+        self._emit("editProgress", value=1, text="")
+        self._emit("wmDone", total=len(jobs), ok=done, failed=failed[:20], cancelled=self._edit_cancel.is_set())
+        self._notify("Watermark removed", f"{done}/{len(jobs)} files")
+
+    def tr_open(self, path=None):
+        """A video for the Translate tab (dialog when no path): its size and the segments saved beside it, if any."""
+        if not subtrans:
+            return {"ok": False, "error": "Not available in this edition."}
+        if not path:
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=(
+                "Video files (*.mp4;*.mov;*.mkv;*.webm;*.m4v)", "All files (*.*)"))
+            if not picked:
+                return {"ok": False, "cancelled": True}
+            path = picked[0]
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "File not found."}
+        try:
+            info = editor.probe(self._tools()[1], path)
+        except (OSError, RuntimeError, ValueError) as ex:
+            return {"ok": False, "error": f"Cannot open this video: {ex}"}
+        proj = subtrans.load_project(path) or {}
+        return {"ok": True, "path": path, "name": os.path.basename(path), "info": info,
+                "segments": proj.get("segments") or [], "output": subtrans.output_path(path)}
+
+    def tr_save(self, path, segments):
+        if not subtrans or not os.path.isfile(path or ""):
+            return {"ok": False, "error": "Open a video first."}
+        subtrans.save_project(path, segments)
+        return {"ok": True}
+
+    def tr_preview(self, path, segments, t):
+        """One frame at `t` s with the ticked captions replaced, as a data URL."""
+        if not subtrans or not os.path.isfile(path or ""):
+            return {"ok": False, "error": "Open a video first."}
+        import base64
+        try:
+            jpg = subtrans.preview(load_settings().get("translatorDir") or None, path, segments, float(t))
+        except (OSError, RuntimeError) as ex:
+            return {"ok": False, "error": str(ex)}
+        return {"ok": True, "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}
+
+    def tr_analyze(self, path):
+        if not subtrans or not os.path.isfile(path or ""):
+            return {"ok": False, "error": "Open a video first."}
+        self._edit_cancel.clear()
+        if not self._run(self._tr_analyze_task, path):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _tr_analyze_task(self, path):
+        def prog(f, stage):
+            label = {"scan": "Reading the Chinese text", "refine": "Timing the captions", "translate": "Translating"}.get(stage, "Working")
+            self._emit("editProgress", value=f, text=f"{label}… {int(f * 100)}%")
+        log = lambda m: self._log("info", "translate", m)
+        try:
+            segments, info = subtrans.analyze(load_settings().get("translatorDir") or None, path, prog, log,
+                                              self._edit_cancel.is_set)
+        except subtrans.Cancelled:
+            self._emit("editProgress", value=1, text="")
+            self._emit("trAnalyzed", ok=False, cancelled=True)
+            return
+        self._emit("editProgress", value=1, text="")
+        subtrans.save_project(path, segments, info)
+        self._emit("trAnalyzed", ok=True, segments=segments)
+
+    def tr_render(self, path, segments):
+        if not subtrans or not os.path.isfile(path or ""):
+            return {"ok": False, "error": "Open a video first."}
+        if not any(s.get("enabled", True) and (s.get("text_vi") or "").strip() for s in segments or []):
+            return {"ok": False, "error": "Tick at least one caption with a Vietnamese line."}
+        subtrans.save_project(path, segments)
+        self._edit_cancel.clear()
+        if not self._run(self._tr_render_task, path, segments):
+            return {"ok": False, "error": "Another task is running."}
+        return {"ok": True}
+
+    def _tr_render_task(self, path, segments):
+        prog = lambda f: self._emit("editProgress", value=f, text=f"Rendering… {int(f * 100)}%")
+        try:
+            dst = subtrans.render(load_settings().get("translatorDir") or None, path, segments, self._tools()[0],
+                                  progress=prog, cancel=self._edit_cancel.is_set)
+        except subtrans.Cancelled:
+            self._emit("editProgress", value=1, text="")
+            self._emit("trRendered", ok=False, cancelled=True)
+            return
+        self._emit("editProgress", value=1, text="")
+        self._emit("trRendered", ok=True, output=dst)
+        self._notify("Captions translated", os.path.basename(dst))
 
     def _strip_task(self, paths):
         ffmpeg = self._tools()[0]

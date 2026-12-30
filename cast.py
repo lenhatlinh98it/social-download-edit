@@ -135,7 +135,9 @@ def load_package(text):
            "youtube": p.get("youtube") if isinstance(p.get("youtube"), dict) else {},
            "short": [str(q).strip() for q in p.get("short") or [] if str(q).strip()],
            "thumbnail": {k: str(v).strip() for k, v in (p.get("thumbnail") or {}).items()
-                         if k in ("then", "now", "text", "line") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {}}
+                         if k in ("then", "now", "text", "line") and str(v).strip()} if isinstance(p.get("thumbnail"), dict) else {},
+           "thumbnails": [str(n).strip() for n in p.get("thumbnails") or [] if str(n).strip()]
+                         if isinstance(p.get("thumbnails"), list) else []}
     pkg["visuals"] = _visuals(p.get("visuals"), pkg)
     return pkg
 
@@ -325,6 +327,9 @@ def openverse_photos(name, folder, cancel, n=8, search=None, prefix="ov"):
     return got
 
 
+COMMONS_VIDEO_MAX = 200 * 1024 * 1024
+
+
 def commons_videos(film, folder, cancel, titles=()):
     """The film's trailer (or other film files) on Commons: the titles the package names, else a search."""
     if not titles:
@@ -333,11 +338,12 @@ def commons_videos(film, folder, cancel, titles=()):
         titles = [r["title"] for r in (_get("https://commons.wikimedia.org/w/api.php?" + q).get("query") or {}).get("search", [])]
     got = []
     for t in titles[:3]:
-        q = urllib.parse.urlencode({"action": "query", "titles": t, "prop": "imageinfo", "iiprop": "url|extmetadata", "format": "json"})
+        q = urllib.parse.urlencode({"action": "query", "titles": t, "prop": "imageinfo", "iiprop": "url|size|extmetadata", "format": "json"})
         ii = (next(iter(_get("https://commons.wikimedia.org/w/api.php?" + q)["query"]["pages"].values())).get("imageinfo") or [None])[0]
-        if not ii:
+        if not ii or (ii.get("size") or 0) > COMMONS_VIDEO_MAX:  # a trailer is small; a whole film or talk is not one
             continue
-        dst = os.path.join(folder, f"commons{len(got) + 1}{os.path.splitext(ii['url'])[1].lower() or '.webm'}")
+        ext = os.path.splitext(urllib.parse.urlparse(ii["url"]).path)[1].lower()  # the URL ends in ?utm_source=…
+        dst = os.path.join(folder, f"commons{len(got) + 1}{ext or '.webm'}")
         if os.path.isfile(dst) or _fetch(ii["url"], dst, cancel):
             got.append({"file": dst, "id": f"commons{len(got) + 1}", "title": t, "tag": film,
                         "license": ii.get("extmetadata", {}).get("LicenseShortName", {}).get("value", ""),
@@ -899,7 +905,8 @@ class Planner:
         b, g, r = med
         share, corner = self.eyes.text_info(img)
         self._corner = corner   # read by clean(): text in a corner does not spoil a shot, it only asks for a look
-        return (mid.mean() < 24 or flat > 0.97 or (flat > 0.55 and share > 0.02) or (g > r + 40 and g > b + 40)), share
+        # a dark scene still has texture; only a near-black, even frame counts as black
+        return ((mid.mean() < 24 and mid.std() < 9) or flat > 0.97 or (flat > 0.55 and share > 0.02) or (g > r + 40 and g > b + 40)), share
 
     def bad(self, s, text_max=TEXT_MAX):
         """Rating and title cards, black frames, credits, a trailer's first seconds. A long shot (often several
@@ -1032,6 +1039,30 @@ class Planner:
                 break
         return backup
 
+    def pinned(self, piece, plan, skip):
+        """The package names the exact seconds (`at`) of an upload: play inside them, whatever the shot cuts or faces
+        say, and not a second another piece already plays. A stretch shorter than the piece plays on from its start."""
+        f = next((s["file"] for s in self.shots if s.get("url") == piece["video"]), None)
+        if not f:
+            return None
+        d, (a, b) = piece["t1"] - piece["t0"], piece["at"]
+        played = [(p.get("ss", p["src"]), p.get("ss", p["src"]) + p["t1"] - p["t0"]) for p in plan
+                  if p and p["kind"] in ("clip", "still") and not p.get("custom") and (p.get("clip") or p["file"]) == f]
+        played += [(x[1], x[1] + d) for x in skip if isinstance(x, tuple) and x[0] == f and x[1] is not None]
+        backup = None
+        for k in range(int(max(0.0, b - a - d) / 0.5) + 1):
+            ss = round(a + k * 0.5, 3)
+            if any(ss < e - 0.05 and ss + d > s + 0.05 for s, e in played):
+                continue
+            ok, why = self.clean({"file": f}, ss, d)
+            if not ok:
+                continue
+            got = {"kind": "clip", "file": f, "src": ss, "srcend": round(ss + d, 3), "ss": ss}
+            if not why:
+                return got
+            backup = backup or dict(got, near=True, why=why)
+        return backup
+
     def photo(self, piece, plan, skip):
         """A photo of the actor that meets the piece's ask: from its Commons search, taken in its years (a photo
         with no known date never counts as young or old), with enough people in it."""
@@ -1108,7 +1139,7 @@ class Planner:
         T = lambda pred, key=lambda s: -s["face"], face=True: self.clip(pred, piece, plan, skip, key, face)  # noqa: E731
         if piece["show"] == "film" and piece.get("video") and piece.get("at"):  # that stretch of the given video
             a, b = piece["at"]
-            got = T(lambda s: s.get("url") == piece["video"] and s["start"] < b and s["end"] > a, face=False)
+            got = self.pinned(piece, plan, skip) or T(lambda s: s.get("url") == piece["video"] and s["start"] < b and s["end"] > a, face=False)
             if got:
                 return got
             if not piece.get("scene"):
@@ -1624,6 +1655,168 @@ def thumbnail_title(ff, src, dst, pkg, work):
     return dst
 
 
+SPLIT_THUMBS = 3  # split thumbnails made per Cast video, one actor each: the user keeps the best one
+
+
+def split_thumbnail_pairs(pkg, plan):
+    """The then & now endings the split thumbnails are made from: the package's `thumbnails` (actor names) when
+    given, else the lead, the first actor who died and the second lead."""
+    pairs = {p["who"]: p for p in plan
+             if p["kind"] == "thenNow" and p.get("then") and p.get("now") and os.path.isfile(p.get("file") or "")}
+    by_name = {c["name"]: c for c in pkg["cast"]}
+    names = pkg.get("thumbnails") or [n for n in (
+        pkg["cast"][0]["name"],
+        next((c["name"] for c in pkg["cast"] if c.get("died")), None),
+        pkg["cast"][1]["name"] if len(pkg["cast"]) > 1 else None) if n]
+    out = []
+    for n in dict.fromkeys(names):
+        c = by_name.get(n)
+        if c and c["id"] in pairs:
+            out.append((c, pairs[c["id"]]))
+    if not out:
+        raise CastError("No then & now ending is ready yet: fill them in the plan first")
+    return out[:SPLIT_THUMBS]
+
+
+def _arrow(img, p0, p1, bend, color=(30, 30, 230), width=26):
+    """A thick curved arrow from p0 to p1 with a black outline, bowed by `bend` px."""
+    import cv2
+    import numpy as np
+    (x0, y0), (x1, y1) = p0, p1
+    mx, my = (x0 + x1) / 2, (y0 + y1) / 2 - bend
+    t = np.linspace(0, 0.82, 40)[:, None]
+    pts = ((1 - t) ** 2 * np.array(p0) + 2 * (1 - t) * t * np.array((mx, my)) + t ** 2 * np.array(p1)).astype(np.int32)
+    tip = np.array(p1, np.float32)
+    d = tip - pts[-1].astype(np.float32)
+    d /= max(1e-6, float(np.hypot(*d)))
+    n = np.array((-d[1], d[0]))
+    base = tip - d * width * 2.4
+    head = np.array([tip, base + n * width * 1.6, base - n * width * 1.6], np.int32)
+    for col, extra in (((0, 0, 0), 10), (color, 0)):
+        cv2.polylines(img, [pts], False, col, width + extra, cv2.LINE_AA)
+        cv2.fillPoly(img, [head], col, cv2.LINE_AA)
+        if extra:
+            cv2.polylines(img, [head], True, col, extra, cv2.LINE_AA)
+
+
+def shock_photo(actor, photos, eyes, film_year=None):
+    """The NOW picture that shocks most next to the film still (user, 2026-12-29): among the actor's photos, a recent
+    one (the last years of life for an actor who died) with one big, sharp face - a close-up shows the years best.
+    `photos`: the actor's entries in sources.json. Returns a path, or None."""
+    import cv2
+    dated = [p for p in photos if str(p.get("year") or "").isdigit() and os.path.isfile(p.get("file") or "")]
+    if film_year:
+        dated = [p for p in dated if int(p["year"]) >= int(film_year) + 15]
+    if not dated:
+        return None
+    last = max(int(p["year"]) for p in dated)
+    best, path = -1e9, None
+    for p in dated:
+        img = imread(p["file"])
+        if img is None or min(img.shape[:2]) < 400:
+            continue
+        faces = sorted(eyes.faces(img, 0.8), key=lambda f: -f[1]) if eyes else []
+        if not faces:
+            continue
+        share, (x, y, w, h) = faces[0][1], [int(v) for v in faces[0][2]]
+        face = img[max(0, y):y + h, max(0, x):x + w]
+        sharp = cv2.Laplacian(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var() if face.size else 0
+        score = (min(share, 0.15) * 400 - 30 * (len(faces) > 1) - 6 * (last - int(p["year"]))
+                 + min(sharp, 300) / 15 + min(h, 400) / 20)
+        if score > best:
+            best, path = score, p["file"]
+    return path
+
+
+def best_film_face(pkg, plan, actor, eyes):
+    """The actor's best close-up in the film: among the plan's scenes of the film showing them, the frame with one
+    big, sharp face and no on-screen text. Returns a picture, or None."""
+    import cv2
+    film = pkg["film"].lower()
+    best, pic = -1e9, None
+    for p in plan:
+        if (p["kind"] not in ("clip", "still") or p.get("who") != actor["id"] or not p.get("file")
+                or (p.get("tag") or "").lower() != film):
+            continue
+        if p["kind"] == "clip":
+            span = p["t1"] - p["t0"]
+            imgs = [frame_at(p["file"], p.get("ss", 0) + span * k) for k in (0.2, 0.5, 0.8)]
+        else:
+            imgs = [imread(p["file"])]
+        for img in imgs:
+            if img is None:
+                continue
+            img = _trim_black(img)
+            if img.shape[0] < 300 or img.mean() < 35 or eyes.text_share(img) > 0.004:
+                continue
+            faces = sorted(eyes.faces(img, 0.8), key=lambda f: -f[1])
+            if not faces or (eyes.refs.get(actor["id"]) and eyes.who_is(faces[0][0])[0] != actor["id"]):
+                continue  # the biggest face must be the actor's, not a co-star's in the same scene
+            share, (x, y, w, h) = faces[0][1], [int(v) for v in faces[0][2]]
+            face = img[max(0, y):y + h, max(0, x):x + w]
+            sharp = cv2.Laplacian(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var() if face.size else 0
+            score = min(share, 0.12) * 600 + min(sharp, 400) / 20 - 30 * (len(faces) > 1) + float(img.mean()) / 10
+            if score > best:
+                best, pic = score, img
+    return pic
+
+
+def _face_half(img, eyes, w, h):
+    """`img` cut to w x h around its biggest face, close: the face about 45% of the height, in the upper part."""
+    import cv2
+    faces = sorted(eyes.faces(img, 0.8), key=lambda f: -f[1]) if eyes else []
+    ih, iw = img.shape[:2]
+    if faces:
+        fx, fy, fw, fh = faces[0][2]
+        cx, cy = fx + fw / 2, fy + fh / 2
+        k = max(0.45 * h / fh, w / iw, h / ih)
+    else:
+        cx, cy, k = iw / 2, ih * 0.4, max(w / iw, h / ih)
+    img = cv2.resize(img, (max(w, round(iw * k)), max(h, round(ih * k))), interpolation=cv2.INTER_CUBIC)
+    x = int(min(max(cx * k - w / 2, 0), img.shape[1] - w))
+    y = int(min(max(cy * k - h * 0.4, 0), img.shape[0] - h))
+    return img[y:y + h, x:x + w]
+
+
+def split_thumbnail(ff, pair, actor, pkg, dst, work, now=None, eyes=None, then=None):
+    """A split then & now thumbnail (the style of the big "cast then and now" channels): the actor in the film left
+    (`then`, a picture, else the plan's ending) and a shocking later photo right (`now`, a path, else the ending), a
+    red curved arrow between them, the film's year big in the bottom left and this year (or "R.I.P" for an actor who
+    died) big in the bottom right. A 1280 x 720 JPEG."""
+    import cv2
+    import numpy as np
+    os.makedirs(work, exist_ok=True)
+    W, H = 1280, 720
+    img = cv2.resize(imread(pair["file"]), (W, H), interpolation=cv2.INTER_AREA)
+    if then is not None:
+        img[:, :W // 2] = _face_half(then, eyes, W // 2, H)
+    pic = imread(now) if now else None
+    if pic is not None:
+        img[:, W // 2:] = _face_half(pic, eyes, W // 2, H)
+    img = img.astype(np.float32) / 255
+    img = np.clip((img - 0.5) * 1.12 + 0.5, 0, 1)
+    grey = img.mean(axis=2, keepdims=True)
+    img = (np.clip(grey + (img - grey) * 1.2, 0, 1) * 255).astype(np.uint8)
+    img[:, W // 2 - 4:W // 2 + 4] = 255
+    _arrow(img, (int(W * 0.40), int(H * 0.50)), (int(W * 0.60), int(H * 0.44)), 70)
+    canvas = os.path.join(work, "split_bg.png")
+    cv2.imencode(".png", img)[1].tofile(canvas)
+    left = str(pkg.get("year") or "THEN")
+    right = "R.I.P" if actor.get("died") else str(time.localtime().tm_year)
+    for name, s in (("split_l.txt", left), ("split_r.txt", right)):
+        with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+            f.write(s)
+    room = int(W * 0.42)
+    size = min(170, *(int(100 * room / _text_width(ff, n, 100, work, THUMB_FONT)) for n in ("split_l.txt", "split_r.txt")))
+    text = lambda fn, x: (f"drawtext=fontfile='{THUMB_FONT}':textfile={fn}:fontsize={size}:fontcolor=0xffd400:"  # noqa: E731
+                          f"borderw={max(5, size // 14)}:bordercolor=black:shadowx=5:shadowy=5:shadowcolor=black@0.7:"
+                          f"x={x}:y={H - 28}-text_h")
+    _run([ff, "-v", "error", "-y", "-i", canvas, "-vf",
+          text("split_l.txt", 30) + "," + text("split_r.txt", f"{W - 30}-text_w"),
+          "-frames:v", "1", "-q:v", "2", dst], cwd=work)
+    return dst
+
+
 # ---------- film thumbnail ----------
 FILM_THUMBS = 3  # thumbnails made per Film video, each from a different scene: the user keeps the best one
 
@@ -1758,7 +1951,7 @@ def film_thumbnails(ff, pkg, plan, eyes, folder, work, words=None, n=FILM_THUMBS
 END_CARD = 15.0  # seconds after the narration: thanks and subscribe, room for YouTube's end screen (5-20 s)
 
 
-def _end_card(ff, plan, work, enc, pix):
+def _end_card(ff, plan, work, enc, pix, kind="cast"):
     """The closing card: the video's last film picture blurred and darkened, "THANKS FOR WATCHING" and "SUBSCRIBE"
     in the channel font, high in the frame (YouTube's end screen elements go in the middle and below). "" if the plan
     has no picture to make it from."""
@@ -1767,7 +1960,8 @@ def _end_card(ff, plan, work, enc, pix):
     if not src:
         return ""
     t = src.get("ss", 0) + (src["t1"] - src["t0"]) / 2 if src["kind"] == "clip" else 0
-    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, FPS, "end2"]).encode()).hexdigest()[:16]
+    more = "for more films, beyond the frame" if kind == "film" else "for more casts, then and now"
+    key = hashlib.sha1(json.dumps([src["file"], round(t, 2), END_CARD, FPS, "end2", more]).encode()).hexdigest()[:16]
     out = os.path.join(work, f"endcard_{key}.mp4")
     if os.path.isfile(out) and os.path.getsize(out) > 1000:
         return out
@@ -1777,7 +1971,7 @@ def _end_card(ff, plan, work, enc, pix):
     else:
         bg = src["file"]
     for fn, text in (("end_thanks.txt", "THANKS FOR WATCHING"), ("end_sub.txt", "SUBSCRIBE"),
-                     ("end_more.txt", "for more casts, then and now")):
+                     ("end_more.txt", more)):
         with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
             f.write(text)
     frames = int(END_CARD * FPS)
@@ -1903,7 +2097,7 @@ def _ts(t):
 
 
 def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda _v: None, cancel=lambda: False,
-           eyes=None):
+           eyes=None, kind="cast"):
     """The pieces one by one (kept in `work`, so a changed piece is the only one made again), then captions and voice.
     Film is cut out of its black bars (and a logo in them) and, with `eyes`, above burned-in subtitles."""
     missing = [str(n + 1) for n, p in enumerate(plan)
@@ -1923,7 +2117,9 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
     for n, p in enumerate(plan):
         if cancel():
             raise CastError("Cancelled")
-        d = p["t1"] - p["t0"]
+        # whole frames between the piece's own start and end frame, so the rounding never adds up against the voice
+        frames = round(p["t1"] * FPS) - round(p["t0"] * FPS)
+        d = frames / FPS
         photo = p["kind"] not in ("clip", "thenNow")
         if photo:  # never the same move twice in a row
             move = MOVES[n % len(MOVES)]
@@ -1935,7 +2131,8 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             with open(crops_file, "w", encoding="utf-8") as f:
                 json.dump(crops, f)
         crop = crops[ck]
-        key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3), p.get("name"), p.get("label")]
+        key = hashlib.sha1(json.dumps([p["kind"], p["file"], p.get("ss"), round(d, 3),
+                                       p.get("name") and [*p["name"], "card2"], p.get("label")]
                                       + ([move, "sharp2"] if photo else []) + [FPS, "glide1"]
                                       + ([crop] if crop else [])).encode()).hexdigest()[:16]
         out = os.path.join(work, f"piece_{key}.mp4")
@@ -1949,17 +2146,29 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             for fn, text in ((f"name_{key}.txt", big), (f"role_{key}.txt", f"as {role}" if role else "")):
                 with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
                     f.write(text)
-            name = (f",drawbox=x=80:y={H - 300}:w=1000:h=170:color=black@0.6:t=fill,"
-                    f"drawtext=fontfile='{FONT}':textfile=name_{key}.txt:x=110:y={H - 280}:fontsize=72:fontcolor=white,"
-                    f"drawtext=fontfile='{FONT}':textfile=role_{key}.txt:x=112:y={H - 195}:fontsize=40:fontcolor=0xffd34d")
+            # a lower third made once as a picture: a yellow bar and a dark band fading out to the right, the name
+            # and role on it; it slides in from the left while it fades in, and fades out before the cut
+            top, bot = H - 340, H - 160
+            card = (f"color=c=black@0:s={W}x{H}:d=1,format=rgba,"
+                    f"geq=r='if(lt(X,98),255,0)':g='if(lt(X,98),211,0)':b='if(lt(X,98),77,0)':"
+                    f"a='if(between(Y,{top},{bot}),if(between(X,84,97),255,"
+                    f"if(gt(X,97),205*pow(max(0,1-(X-98)/1150),1.25),0)),0)',"
+                    f"drawtext=fontfile='{FONT}':textfile=name_{key}.txt:x=128:y={top + 24}:fontsize=80:"
+                    f"fontcolor=white:shadowcolor=black@0.55:shadowx=3:shadowy=3,"
+                    f"drawtext=fontfile='{FONT}':textfile=role_{key}.txt:x=131:y={top + 122}:fontsize=36:"
+                    f"fontcolor=0xffd34d:shadowcolor=black@0.55:shadowx=2:shadowy=2")
+            _run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", card, "-frames:v", "1", f"card_{key}.png"], cwd=work)
+            out_at = max(0.6, d - 0.55)
+            name = (f",format=rgba[v];movie=card_{key}.png,loop=loop=-1:size=1,setpts=N/{FPS}/TB,"
+                    f"fade=t=in:st=0.15:d=0.45:alpha=1,fade=t=out:st={out_at:.2f}:d=0.45:alpha=1[c];"
+                    f"[v][c]overlay=x='-70*pow(max(0\\,1-(t-0.15)/0.5)\\,3)':y=0:eval=frame:shortest=1")
         tmp = out + ".tmp.mp4"
         if p["kind"] == "clip":
             cut = "crop={2}:{3}:{0}:{1},".format(*crop) if crop else ""
             _run([ff, "-v", "error", "-y", "-ss", f"{p['ss']:.2f}", "-i", p["file"], "-t", f"{d:.3f}", "-an",
                   "-vf", cut + fit + ",tpad=stop_mode=clone:stop_duration=10" + name + f",format={pix}",
-                  "-t", f"{d:.3f}"] + enc + [tmp], cwd=work)
+                  "-fps_mode", "cfr", "-r", str(FPS), "-frames:v", str(frames)] + enc + [tmp], cwd=work)
         elif p["kind"] == "thenNow":
-            frames = int(d * FPS) + 1
             for fn, text in ((f"then_{key}.txt", "THEN"), (f"now_{key}.txt", p.get("label") or "NOW")):
                 with open(os.path.join(work, fn), "w", encoding="utf-8") as f:
                     f.write(text)
@@ -1971,7 +2180,6 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
                   f"{lab(f'now_{key}.txt', 3 * W // 4, '0xffe600', 0.8)},format={pix}")
             _glide(ff, p["file"], frames, lambda t: (1 + 0.04 * t, 0.5, 0.5), vf, enc, tmp, work)
         else:
-            frames = int(d * FPS) + 1
             # small photos are blown up a lot: sharpen them more (lanczos keeps the edges, unsharp brings detail back)
             src = p["file"]
             if crop:   # a film still: the same cut as its clip would get
@@ -1997,7 +2205,7 @@ def render(ff, plan, words, voice, dst, work, captions_on=True, progress=lambda 
             _run([ff, "-v", "error", "-y", "-i", src, "-filter_complex", kb, "-frames:v", "1", still], cwd=work)
             _glide(ff, still, frames, glide, name.lstrip(",") + ("," if name else "") + f"format={pix}", enc, tmp, work)
         os.replace(tmp, out)
-    end = _end_card(ff, plan, work, enc, pix)
+    end = _end_card(ff, plan, work, enc, pix, kind)
     if end:
         parts.append(end)
     with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
@@ -2052,77 +2260,6 @@ def short_parts(words, short):
         b = min(words[j][1] + 0.30, words[j + 1][0] - 0.02) if j + 1 < len(words) else words[j][1] + 0.30
         parts.append((a, b))
     return parts
-
-
-def _bars(src, t):
-    """Height of the black bars above and below the picture at `t` s (a wide film shown in the 16:9 video)."""
-    import cv2
-    c = cv2.VideoCapture(src)
-    c.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
-    ok, img = c.read()
-    c.release()
-    if not ok:
-        return 0
-    rows, n = img.mean(axis=(1, 2)), 0
-    while n < H // 3 and rows[n] < 12 and rows[-1 - n] < 12:
-        n += 1
-    return n
-
-
-def make_short(ff, plan, words, short, src, dst, work, yunet, progress=lambda _v: None, cancel=lambda: False,
-               cut_bottom=0):
-    """A vertical Short from the rendered video `src`: the package's best lines joined in order, every shot filling
-    the frame (black bars cut away), the crop following faces as Smart cut does, with captions. `cut_bottom` px are
-    cut off the bottom of the video too (captions burned into an older render). Returns its length."""
-    if not short:
-        raise CastError('The package has no "short" list: add the best lines of the script (40-50 s in all) as '
-                        '"short": ["…", "…"], then paste it again.')
-    parts = short_parts(words, short)
-    os.makedirs(work, exist_ok=True)
-    for f in glob.glob(os.path.join(work, "*")):
-        os.remove(f)
-    files, cuts, length = [], [], 0.0
-    shots = [(max(p["t0"], a), min(p["t1"], b), a, b, p) for a, b in parts for p in plan
-             if p["t1"] > a + 0.01 and p["t0"] < b - 0.01]
-    named = {(a, b) for s0, s1, a, b, p in shots if p.get("name")}  # a line with a name card: crop it all alike
-    for k, (s0, s1, a, b, p) in enumerate(shots):  # one file per shot, so each gets its own bars cut away
-        if cancel():
-            raise CastError("Cancelled")
-        progress(0.6 * k / len(shots))
-        bar = min(_bars(src, s0 + (s1 - s0) * f) for f in (0.25, 0.5, 0.75))
-        bar = bar if bar > 16 else 0
-        # the name card (bottom left, see render) would be cut in half by the tall crop: the captions say the name
-        low = max(bar, cut_bottom, 310 if (a, b) in named else 0)
-        vf = (f"crop={W}:{H - bar - low}:0:{bar},scale=-2:{H},crop={W}:{H}," if bar or low else "") + f"fps={FPS}"
-        fades = ([f"afade=t=in:d=0.04"] if s0 == a else []) + ([f"afade=t=out:st={s1 - s0 - 0.06:.3f}:d=0.06"] if s1 == b else [])
-        out = os.path.join(work, f"shot{k:03d}.mkv")
-        _run([ff, "-v", "error", "-y", "-ss", f"{s0:.3f}", "-i", src, "-t", f"{s1 - s0:.3f}", "-vf", vf,
-              "-af", ",".join(fades) or "anull", "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-c:a", "pcm_s16le",
-              out], cwd=work)
-        files.append(out)
-        if length:
-            cuts.append(length)
-        length += s1 - s0
-    with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
-        f.writelines(f"file '{os.path.basename(x)}'\n" for x in files)
-    joined = os.path.join(work, "joined.mkv")
-    _run([ff, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", joined], cwd=work)
-    progress(0.65)
-    samples = smartcut.track_faces(joined, 0, length, yunet, cancel)
-    keys = smartcut.camera_path(samples, cuts, (H * smartcut.OUT_W / smartcut.OUT_H) / W)
-    sentences, cur = [], []   # the words in sentences, so captions show a few words at a time
-    for w in words:
-        cur.append({"start": w[0], "end": w[1], "word": " " + w[2]})
-        if w[2].rstrip()[-1:] in ".!?" or w is words[-1]:
-            sentences.append({"start": cur[0]["start"], "end": cur[-1]["end"], "text": "", "words": cur})
-            cur = []
-    subs = os.path.join(work, "subs.ass")
-    smartcut.write_ass(subs, sentences, parts, "en", "bottom")
-    progress(0.75)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    smartcut.render(ff, joined, dst, {"width": W, "height": H, "fps": FPS, "hasAudio": True}, [(0, length)], [keys],
-                    subs, lambda *_a: progress(0.9), cancel)
-    return length
 
 
 def credits(src):

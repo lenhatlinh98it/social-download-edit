@@ -5,7 +5,9 @@ and driven over CDP, at a person's pace, one account.
 
 The web apps change: every step raises LabsError with what it was doing, and a screenshot is kept for a fix.
 """
+import collections
 import difflib
+import hashlib
 import os
 import re
 import shutil
@@ -208,6 +210,18 @@ class Session:
                 raise LabsError("This Chrome profile is not signed in to Google. Sign in to labs.google/flow in it once.")
             if not project_url or "/project/" not in self.page.url:
                 new = self.page.get_by_role("button", name=re.compile(r"Dự án mới|New project", re.I))
+                # the home page since December 2026 (flow.google.com) opens on "Quick flows": the "New project" card
+                # is under its "Projects" tab, sometimes behind a welcome tour
+                tab = self.page.get_by_text(re.compile(r"^\s*(Dự án|Projects)\s*$", re.I))
+                for _ in range(20):
+                    if new.count() and new.first.is_visible():
+                        break
+                    skip = self.page.get_by_role("button", name=re.compile(r"^(Skip|Bỏ qua)$", re.I))
+                    if skip.count() and skip.first.is_visible():
+                        skip.first.click()
+                    if tab.count() and tab.first.is_visible():
+                        tab.first.click()
+                    self.wait(1500)
                 new.first.wait_for(timeout=60000)
                 new.first.click()
                 self.page.wait_for_url(re.compile(r"/project/"), timeout=60000)
@@ -240,7 +254,8 @@ class Session:
                 continue
             width, height = self.page.evaluate("[innerWidth, innerHeight]")
             closed = False
-            for b in self.icon_button("close").all():  # the chat panel's own close button, top right
+            # the chat panel's own close button, top right ("right_panel_close" since December 2026)
+            for b in self.icon_button("close").all() + self.icon_button("right_panel_close").all():
                 bb = b.bounding_box()
                 if bb and bb["x"] > width * 0.55 and bb["y"] < height * 0.25 and b.is_visible():
                     b.click()
@@ -310,8 +325,12 @@ class Session:
     def _ref_name(path):
         """The file name Flow will show for this reference: its folder (the character) and its own name, so two
         characters' sheets ("sheet.jpg" each) never get mixed up in the project's uploads."""
-        folder = os.path.basename(os.path.dirname(os.path.abspath(path)))
-        return re.sub(r"[^\w.-]+", "_", f"{folder}_{os.path.basename(path)}")
+        full = os.path.abspath(path)
+        folder = os.path.basename(os.path.dirname(full))
+        # plus a short hash of the whole path: product photos all sit in "images" folders ("images_variant01.jpg"),
+        # and one product's photo was picked again for another product
+        tag = hashlib.sha1(os.path.normcase(full).encode("utf-8")).hexdigest()[:6]
+        return re.sub(r"[^\w.-]+", "_", f"{folder}_{tag}_{os.path.basename(path)}")
 
     _UPLOAD_BTN = re.compile(r"Tải nội dung.*lên|Upload", re.I)
 
@@ -328,8 +347,9 @@ class Session:
         p.keyboard.press("Escape")
         return None
 
-    def _pick_uploaded(self, name):
-        """Attach a picture uploaded earlier to this project (picker > Uploads > the file): no upload, no wait."""
+    def _pick_uploaded(self, name, before=None):
+        """Attach a picture uploaded earlier to this project (picker > Uploads > the file): no upload, no wait.
+        `before`: the pictures on the bar beforehand - attached means one more than that (default: any)."""
         pane = self._picker()
         if pane is None:
             return False
@@ -352,15 +372,16 @@ class Session:
         item.first.click()
         # picking it may attach it right away and close the picker; else it waits for "Add to prompt"
         add = pane.get_by_role("button", name=re.compile(r"Thêm vào câu lệnh|Add to prompt", re.I))
+        floor = before or 0
         for _ in range(10):
             self.wait(400)
-            if self.page.evaluate(self._BAR_REFS_JS):
+            if self.page.evaluate(self._BAR_REFS_JS) > floor:
                 return True
             if add.count() and add.first.is_visible() and add.first.is_enabled():
                 add.first.click()
                 self.wait(600)
-                return True
-        return bool(self.page.evaluate(self._BAR_REFS_JS))
+                return before is None or self.page.evaluate(self._BAR_REFS_JS) > floor
+        return self.page.evaluate(self._BAR_REFS_JS) > floor
 
     _BAR_REFS_JS = r"""() =>
         // pictures attached to the prompt bar (they stay there after a prompt is sent)
@@ -390,16 +411,38 @@ class Session:
             self.page.go_back(wait_until="domcontentloaded")
             self.wait(1000)
 
-    def flow_add_reference(self, path, count=1):
+    def _clear_refs(self):
+        """Take every picture off the prompt bar (clicking a chip removes it)."""
+        self._back_to_project()
+        for _ in range(12):
+            n = self.page.evaluate(self._BAR_REFS_JS)
+            if not n:
+                return
+            chip = self.page.locator(".ingredient-bar-container button.chip-container").first
+            chip.hover()
+            self.wait(300)
+            chip.click()
+            for _ in range(10):
+                self.wait(300)
+                if self.page.evaluate(self._BAR_REFS_JS) < n:
+                    break
+            else:
+                self.page.keyboard.press("Escape")
+        if self.page.evaluate(self._BAR_REFS_JS):
+            raise LabsError("Could not take the old reference pictures off Flow's prompt bar.")
+
+    def flow_add_reference(self, path, count=1, exact=False):
         """Attach a picture to the prompt as a reference (keeps the character the same). It is uploaded to the
         project once; after that it is only picked again from the project's uploads. `count`: how many references
-        the prompt takes - nothing is added once that many are attached."""
+        the prompt takes - nothing is added once that many are attached. `exact`: always add it (the bar was
+        cleared first), and only count it attached when the bar has one more picture."""
         name = self._ref_name(path)
         try:
             self._back_to_project()
-            if self.page.evaluate(self._BAR_REFS_JS) >= count:
+            before = self.page.evaluate(self._BAR_REFS_JS)
+            if not exact and before >= count:
                 return  # still attached from the last prompt
-            if self._pick_uploaded(name):
+            if self._pick_uploaded(name, before if exact else None):
                 return
             # first time in this project: upload a copy named after the character
             ref = os.path.join(tempfile.gettempdir(), "grabber-story-refs", name)
@@ -688,12 +731,31 @@ class Session:
             else:
                 for i, (prompt, _) in enumerate(part):
                     self.check()
-                    for r in refs:  # all_refs: every one attached, not only the first
-                        self.flow_add_reference(r, len(refs) if all_refs else 1)
+                    if all_refs and len(refs) > 1:
+                        # several references that change from prompt to prompt (a model + each product): start from an
+                        # empty bar and check every one is on it - a product left from the prompt before was used
+                        # instead of the new one (and the model then missing)
+                        self._clear_refs()
+                        for r in refs:
+                            self.flow_add_reference(r, len(refs), exact=True)
+                        if self.page.evaluate(self._BAR_REFS_JS) != len(refs):
+                            raise LabsError(f"Flow took {self.page.evaluate(self._BAR_REFS_JS)} of the {len(refs)} "
+                                            "reference pictures - try again.")
+                    else:
+                        for r in refs:  # all_refs: every one attached, not only the first
+                            self.flow_add_reference(r, len(refs) if all_refs else 1)
                     self.flow_submit(prompt)
                     self.log(f"Flow: picture {k + i + 1}/{len(jobs)} started")
             self.flow_wait_idle()
-            saved = self.flow_collect(part, hires, on_picture)
+            saved = set(self.flow_collect(part, hires, on_picture))
+            # Flow does not always show its progress (the project's library grid): a picture still being drawn
+            # looks like a missing one, so look again for up to 3 minutes before calling it failed
+            end = time.time() + 180
+            while time.time() < end and any(j[0] not in saved for j in part):
+                self.check()
+                self.wait(10000)
+                self._back_to_project()
+                saved |= set(self.flow_collect([j for j in part if j[0] not in saved], hires, on_picture))
             failed += [j for j in part if j[0] not in saved]
             self._back_to_project()  # Flow's back arrow: no reload, the reference stays attached
             if "/project/" not in self.page.url or "/edit/" in self.page.url:
@@ -702,6 +764,143 @@ class Session:
                 self.wait(1500)
             self._direct_mode()
         return url, failed
+
+    _NEWEST_VIDEO_JS = r"""() => {
+        // the newest tile of the project grid (top-left) - its picture and centre
+        const tiles = [...document.querySelectorAll('img, video')].filter(i => {
+            const r = i.getBoundingClientRect();
+            return r.width > 60 && r.height > 60 && r.x > 200 && r.x < innerWidth * 0.8 && r.y > 50 && r.y < innerHeight - 260;
+        }).sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y || a.getBoundingClientRect().x - b.getBoundingClientRect().x);
+        if (!tiles.length) return null;
+        const r = tiles[0].getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2, src: tiles[0].currentSrc || tiles[0].src || ''};
+    }"""
+
+    _VIDEO_AT_JS = r"""([x, y]) => {
+        // the clip that plays when the mouse is over the tile at (x, y)
+        for (const v of document.querySelectorAll('video')) {
+            const r = v.getBoundingClientRect();
+            if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v.currentSrc || v.src || '';
+        }
+        return '';
+    }"""
+
+    _CLIP_FAILED = re.compile(r"Không thành công|^\s*Failed\s*$", re.I | re.M)
+
+    def flow_video(self, start, prompt, dst, model="Veo 3.1 - Lite", max_credits=10, timeout=900):
+        """One 9:16 clip from a start frame (Flow's Video > Frames mode, x1) in the open project; saved to `dst`.
+        Refuses when Flow asks for more than `max_credits` credits or reports too few credits."""
+        p = self.page
+        try:
+            self._back_to_project()
+            self._settings_button().click()
+            self.wait(1200)
+            pane = p.locator(".cdk-overlay-pane:visible").last
+            pane.locator("button[role=radio]").filter(has_text=re.compile(r"Video", re.I)).first.click()
+            self.wait(600)
+            pane.get_by_text(re.compile(r"^\s*(Khung hình|Frames)\s*$", re.I)).first.click()
+            self.wait(600)
+            pane.get_by_text("9:16", exact=True).first.click()
+            self.wait(600)
+            if model not in pane.inner_text():
+                pane.get_by_text(re.compile(r"Veo|Omni", re.I)).first.click()
+                self.wait(1000)
+                p.get_by_text(model, exact=True).filter(visible=True).last.click()
+                self.wait(1000)
+                pane = p.locator(".cdk-overlay-pane:visible").last
+            pane.get_by_text("x1", exact=True).first.click()
+            self.wait(800)
+            info = pane.inner_text()
+            p.keyboard.press("Escape")
+            self.wait(800)
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Choosing the video settings in Flow", ex) from None
+        cost = re.search(r"(\d+)\s*(tín dụng|credits?)", info, re.I)
+        if model not in info:
+            raise LabsError(f"Flow does not offer {model} on this account any more.")
+        if cost and int(cost.group(1)) > max_credits:
+            raise LabsError(f"Flow asks {cost.group(1)} credits for this clip (more than {max_credits}) - nothing was made.")
+        name = "aff_" + re.sub(r"[^\w.-]+", "_", os.path.basename(start))
+        ref = os.path.join(tempfile.gettempdir(), "grabber-story-refs", name)
+        os.makedirs(os.path.dirname(ref), exist_ok=True)
+        shutil.copyfile(start, ref)
+        try:
+            p.get_by_role("button").filter(has_text=re.compile(r"^\s*(Bắt đầu|Start)\s*$", re.I)).first.click()
+            self.wait(2500)
+            dlg = p.locator(".cdk-overlay-pane:visible, [role=dialog]:visible").last
+            with p.expect_file_chooser(timeout=20000) as fc:
+                dlg.get_by_role("button", name=self._UPLOAD_BTN).first.click()
+            fc.value.set_files(ref)
+            self.wait(6000)
+            self.wait_for_consent()
+            item = p.get_by_text(name).filter(visible=True)
+            if item.count():
+                item.first.click()
+                self.wait(1500)
+            add = p.get_by_role("button", name=re.compile(r"Thêm vào câu lệnh|Add to prompt", re.I))
+            if add.count() and add.first.is_visible():
+                add.first.click()
+            self.wait(1500)
+            if p.locator(".cdk-overlay-pane:visible, [role=dialog]:visible").count():
+                p.keyboard.press("Escape")
+                self.wait(800)
+            if not p.evaluate(self._BAR_REFS_JS):
+                raise LabsError("Flow did not take the start frame of the clip.")
+            box = self._prompt_bar()
+            box.click()
+            p.keyboard.press("Control+A")
+            p.keyboard.press("Delete")
+            p.keyboard.insert_text(prompt)
+            self.wait(600)
+            before = p.evaluate(self._NEWEST_VIDEO_JS)
+            fails_before = len(re.findall(self._CLIP_FAILED, p.inner_text("body")))
+            # too few credits: Flow swaps the send arrow for a warning icon, its reason in a tooltip
+            for b in self.icon_button("info").all():
+                bb = b.bounding_box()
+                if bb and b.is_visible() and bb["y"] > p.viewport_size["height"] - 400:
+                    b.hover()
+                    self.wait(1200)
+                    why = " ".join(p.locator(".cdk-overlay-pane:visible").all_inner_texts()).replace("error", "").strip()
+                    raise LabsError(f"Flow will not make the clip: {why[:200] or 'it shows a warning instead of the send button'}")
+            self.icon_button("arrow_forward").last.click()
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Starting the clip in Flow", ex) from None
+        end = time.time() + timeout
+        self.wait(15000)
+        try:
+            while time.time() < end:
+                self.check()
+                body = p.inner_text("body")
+                if re.search(r"Không có đủ tín dụng|not enough credits", body, re.I):
+                    raise LabsError("Flow says this account has too few credits left for a clip.")
+                if re.search(r"hoạt động bất thường|unusual activity", body, re.I):
+                    raise LabsError("Google Flow reports “unusual activity” on this account. Wait before trying again.")
+                if len(re.findall(self._CLIP_FAILED, body)) > fails_before:  # the new clip shows "Failed"
+                    if re.search(r"prominent person|người nổi tiếng", body, re.I):
+                        raise LabsError("Veo refused the clip: it thinks the start picture shows a prominent person "
+                                        "(the credits come back). A face that looks like a real star is blocked - use a "
+                                        "model photo whose face is hidden (e.g. the phone in a mirror selfie) or less "
+                                        "lifelike, then dress the model again.")
+                    why = re.search(r"(This result was blocked[^\n]*|[^\n]*(policy|chính sách)[^\n]*)", body, re.I)
+                    raise LabsError("Veo could not make the clip" + (f": {why.group(1)[:200]}" if why else "."))
+                if not p.evaluate(self._PROGRESS_JS):
+                    tile = p.evaluate(self._NEWEST_VIDEO_JS)
+                    if tile and (not before or tile["src"] != before["src"]):
+                        p.mouse.move(tile["x"], tile["y"])
+                        self.wait(3000)
+                        src = p.evaluate(self._VIDEO_AT_JS, [tile["x"], tile["y"]])
+                        p.mouse.move(5, 5)
+                        if src:
+                            data = p.request.get(src, timeout=120000).body()
+                            if len(data) < 50000:
+                                raise LabsError("Flow's clip came out empty (the generation probably failed).")
+                            with open(dst, "wb") as f:
+                                f.write(data)
+                            return dst
+                self.wait(5000)
+        except (PlaywrightError, PlaywrightTimeout) as ex:
+            raise self.fail("Waiting for the clip in Flow", ex) from None
+        raise LabsError("Flow did not finish the clip in 15 minutes.")
 
     def flow_pictures_tabs(self, groups, ratio="9:16", hires=True):
         """Several pictures' edits at once: `groups` [(reference, [(prompt, dst)])], each in its own Flow project in
@@ -966,10 +1165,12 @@ class Session:
         const code = [...m.querySelectorAll('code')].map(c => c.innerText).filter(t => t.trim());
         return {text: m.innerText, code}; }"""
 
-    def gemini_skill(self, skill, prompt, images=(), timeout=300):
+    def gemini_skill(self, skill, prompt, images=(), timeout=300, followup=None):
         """Ask the Gemini skill `skill` (made on gemini.google.com, Customize > Skills) in a new chat: "@skill", the
         prompt pasted in one piece (typing would send it at the first line break), `images` attached; returns the
-        answer's text (a JSON answer's code block when there is one)."""
+        answer's text (a JSON answer's code block when there is one). `skill` None: a plain chat (the files may be
+        videos too); the chat's address is then in self.gemini_chat_url. `followup`: asked next in the same chat; then
+        returns (the first answer's text, the follow-up's answer or code block)."""
         p = self.page
         try:
             p.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=60000)
@@ -979,16 +1180,17 @@ class Session:
             box.wait_for(timeout=60000)
             self.dismiss_intros()
             box.click()
-            p.keyboard.type("@" + skill, delay=25)
-            pick = p.locator("button.at-mentions-v2-item").filter(
-                has=p.locator(".at-mentions-v2-item-title", has_text=re.compile(rf"^\s*{re.escape(skill)}\s*$")))
-            try:
-                pick.first.wait_for(timeout=15000)
-            except PlaywrightTimeout:
-                raise LabsError(f"Gemini has no skill “{skill}” in this Chrome profile's Google account "
-                                "(Customize > Skills).") from None
-            pick.first.click()
-            self.wait(500)
+            if skill:
+                p.keyboard.type("@" + skill, delay=25)
+                pick = p.locator("button.at-mentions-v2-item").filter(
+                    has=p.locator(".at-mentions-v2-item-title", has_text=re.compile(rf"^\s*{re.escape(skill)}\s*$")))
+                try:
+                    pick.first.wait_for(timeout=15000)
+                except PlaywrightTimeout:
+                    raise LabsError(f"Gemini has no skill “{skill}” in this Chrome profile's Google account "
+                                    "(Customize > Skills).") from None
+                pick.first.click()
+                self.wait(500)
             if images:  # the "+" menu's "Upload files" item opens the file chooser
                 p.locator("button:has(mat-icon[fonticon=plus])").first.click()
                 item = p.locator(".cdk-overlay-pane gem-menu-item:has(mat-icon[fonticon=attach_file])").first
@@ -996,43 +1198,72 @@ class Session:
                 with p.expect_file_chooser(timeout=15000) as chooser:
                     item.click()
                 chooser.value.set_files(list(images))
-                # wait until every picture shows (loaded) in the prompt box
-                end = time.time() + 120
+                # wait until every file shows (loaded) in the prompt box and none is still uploading (a video
+                # shows its thumbnail first, marked "loading" until the upload ends)
+                end = time.time() + 300
                 while time.time() < end:
                     self.check()
                     n = p.evaluate("() => [...document.querySelectorAll('img.gem-attachment-style-img')]"
                                    ".filter(i => i.complete && i.naturalWidth > 0).length")
-                    if n >= len(images):
+                    busy = p.locator(".gem-attachment-content.loading, .gem-attachment-loading-container").count()
+                    if n >= len(images) and not busy:
                         break
                     self.wait(500)
                 else:
-                    raise LabsError(f"Gemini did not take the {len(images)} pictures in 120 s")
+                    raise LabsError(f"Gemini did not take the {len(images)} files in 300 s")
                 self.wait(1500)
-            p.evaluate(self._PASTE_JS, prompt)
-            self.wait(400)
-            before = p.locator("model-response").count()
-            p.keyboard.press("Enter")
-            end = time.time() + timeout
-            while p.locator("model-response").count() <= before and time.time() < end:  # the answer starts
-                self.wait(500)
-            last, still = None, 0
-            while time.time() < end:  # done: not generating any more and the text has stopped changing
-                self.wait(700)
-                got = p.evaluate(self._ANSWER_JS)
-                text = (got or {}).get("text") or ""
-                if p.evaluate(self._GENERATING_JS) or not text.strip():
-                    still = 0
-                    continue
-                still = still + 1 if text == last else 0
-                last = text
-                if still >= 2:
-                    code = [c for c in got.get("code") or [] if c.strip()]
-                    return code[-1] if code else text
-            raise LabsError(f"Gemini's skill {skill} did not finish answering in {timeout} s")
+            def ask(text):
+                p.evaluate(self._PASTE_JS, text)
+                self.wait(400)
+                before = p.locator("model-response").count()
+                queries = p.locator("user-query").count()
+                p.keyboard.press("Enter")
+                end = time.time() + timeout
+                while p.locator("model-response").count() <= before and time.time() < end:  # the answer starts
+                    self.wait(500)
+                    if time.time() > end - timeout + 20 and p.locator("model-response").count() <= before \
+                            and p.locator("user-query").count() <= queries and not p.evaluate(self._GENERATING_JS):
+                        # the message did not go (the box lost the text): put it in again and send
+                        p.evaluate(self._PASTE_JS, text)
+                        self.wait(400)
+                        p.keyboard.press("Enter")
+                        end = max(end, time.time() + timeout - 20)
+                state = "no answer started" if p.locator("model-response").count() <= before else ""
+                last, still, changed = None, 0, time.time()
+                while time.time() < end:  # done: not generating any more and the text has stopped changing
+                    self.wait(700)
+                    got = p.evaluate(self._ANSWER_JS)
+                    answer = (got or {}).get("text") or ""
+                    if answer != last:
+                        changed = time.time()
+                    elif time.time() - changed > 120:  # Gemini hangs now and then: nothing new for 2 minutes
+                        raise LabsError(f"Gemini ({skill or 'chat'}) stalled ({state or 'no answer'})")
+                    if p.evaluate(self._GENERATING_JS) or not answer.strip():
+                        still, state = 0, "still answering" if answer.strip() else "empty answer"
+                        continue
+                    state = "answer still changing"
+                    still = still + 1 if answer == last else 0
+                    last = answer
+                    if still >= 2:
+                        self.gemini_chat_url = p.url
+                        code = [c for c in got.get("code") or [] if c.strip()]
+                        return answer, (code[-1] if code else answer)
+                raise LabsError(f"Gemini ({skill or 'chat'}) did not finish answering in {timeout} s ({state or 'no answer'})")
+            text, best = ask(prompt)
+            if followup:  # a second message in the same chat (e.g. "put the above in one JSON block")
+                return text, ask(followup)[1]
+            return best
         except LabsError:
             raise
         except (PlaywrightError, PlaywrightTimeout) as ex:
             raise self.fail(f"Asking Gemini ({skill})", ex) from None
+
+    def keep_tab(self, url):
+        """Leave `url` open in a tab of this Chrome window after the session ends (for the user to look at)."""
+        try:
+            self.page.context.new_page().goto(url, wait_until="domcontentloaded", timeout=60000)
+        except (PlaywrightError, PlaywrightTimeout):
+            pass
 
     def gemini_skill_names(self):
         """The names of the skills this account has (Customize > Skills); the list updates a few seconds after a
@@ -1095,7 +1326,7 @@ class Session:
             box = p.locator("textarea").or_(p.get_by_role("textbox")).first
             box.wait_for(timeout=60000)
             self.dismiss_intros()
-            old_url = p.url
+            old_url, before = p.url, self._music_titles()
             self._type_into(box, description)
             send = p.get_by_role("button", name=re.compile(r"^(Send|Submit|Create|Generate)", re.I))
             if send.count() and send.last.is_visible() and send.last.is_enabled():
@@ -1103,10 +1334,10 @@ class Session:
             else:
                 p.keyboard.press("Enter")
             self.log("Flow Music: request sent, waiting for the track (1-3 minutes)…")
-            # the request opens a new session; the track is ready when the session lists it ("Open details for
-            # <title>") and nothing says "Generating" any more. (The home page and the player bar already show
-            # older tracks, so counting buttons does not work.)
-            title = self._music_wait(old_url)
+            # the home page reopens the last session, so the request may add to it or open a new one: the track
+            # is ready when a title shows up that was not there before (or a new session lists one) and nothing
+            # says "Generating" any more
+            title = self._music_wait(old_url, before)
             pause = p.get_by_role("button", name=re.compile(r"^Pause", re.I))
             if pause.count() and pause.first.is_visible():
                 pause.first.click()  # it starts playing; keep the computer quiet
@@ -1116,7 +1347,12 @@ class Session:
         except (PlaywrightError, PlaywrightTimeout) as ex:
             raise self.fail("Making music in Flow Music", ex) from None
 
-    def _music_wait(self, old_url, timeout=360):
+    def _music_titles(self):
+        """How many times each track title is offered for remixing on the page (a card in the chat each)."""
+        labels = self.page.eval_on_selector_all('[aria-label^="Remix "]', "els => els.map(e => e.getAttribute('aria-label'))")
+        return collections.Counter(re.sub(r"^Remix ", "", a or "") for a in labels)
+
+    def _music_wait(self, old_url, before, timeout=360):
         p = self.page
         start = time.time()
         logged = 0
@@ -1125,9 +1361,14 @@ class Session:
             waited = time.time() - start
             if waited > timeout:
                 raise self.fail(f"Waiting for Flow Music's track ({timeout // 60} minutes)")
+            busy = re.search(r"Generating|Đang tạo|生成中", p.inner_text("body"), re.I)
+            now = self._music_titles()
+            new = [t for t in now if t and now[t] > before.get(t, 0)]
+            if new and not busy and p.url == old_url:
+                self.wait(2000)
+                return new[-1]
             if "/session/" in p.url and p.url != old_url:
                 details = p.get_by_role("button", name=re.compile(r"^Open details for ", re.I))
-                busy = re.search(r"Generating|Đang tạo", p.inner_text("body"), re.I)
                 if details.count() and not busy:
                     self.wait(2000)
                     return re.sub(r"^Open details for ", "", details.first.get_attribute("aria-label") or "", flags=re.I)

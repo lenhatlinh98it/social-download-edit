@@ -10,7 +10,7 @@ Edit spec (all coordinates in the *rotated* frame, i.e. after rotation is applie
       "background": "black" | "blur" | "#rrggbb",   # fill for zoom out
       "zoomAnimate": bool, "zoomEnd": float, "zoomEase": bool,   # zoom from `zoom` to `zoomEnd` over the clip
       "start": seconds, "end": seconds,      # trim
-      "color": {brightness, contrast, saturation, temperature, tint, gamma, fade, vignette, sharpen},  # -100..100
+      "color": {brightness, contrast, saturation, hue, temperature, tint, gamma, fade, vignette, sharpen},  # -100..100
       "speed": 0.25..4, "volume": 0..2, "mute": bool, "fadeIn": s, "fadeOut": s,   # mute = original audio only
       "music": {"path", "volume": 0..2, "offset": s, "loop": bool},   # background music, cut to the output length
       "texts": [{"content", "font": file, "size": % of height, "color", "opacity", "outline", "outlineColor",
@@ -22,10 +22,20 @@ Edit spec (all coordinates in the *rotated* frame, i.e. after rotation is applie
                   "softlight" | "normal"},   # over the picture, under the images and texts
       (older specs have one "text" / "logo" instead)
       "stripMetadata": bool,
+      "segments": [{"start", "end"}],       # scene edit: these parts of the source, in this order (instead of start/end)
+      "blurs": [{"x", "y", "w", "h"}],      # watermark / logo areas filled in from around them (rotated frame px)
+      "audio": {"bass", "mid", "treble": dB -12..12, "denoise": 0..100, "normalize": bool, "duck": bool},
+      "tracks": [{"path", "at": s (output time), "volume": 0..2, "kind": "voice" | "sfx"}],   # voiceover, effects
+      "subtitles": {"lines": [{"start", "end", "text"}] (output time), + text style keys like "texts"},
+      "prepend": [paths], "append": [paths],   # intro / outro clips (an image shows for "imageSeconds")
+      "output": {"codec": "h264" | "hevc" | "av1", "bitrate": kbps (0 = quality mode), "fps": 0 | n,
+                 "crf": 0 (auto) | 14..40 (H.264 scale; HEVC +2, AV1 +8, lower = sharper / bigger),
+                 "height": 0 | px, "audioBitrate": kbps},
     }
 """
 import http.server
 import json
+import math
 import os
 import re
 import secrets
@@ -52,7 +62,22 @@ ENCODERS = [
     ("h264_mf", "Windows Media Foundation", ["-c:v", "h264_mf"], "yuv420p"),
     ("libopenh264", "OpenH264 (software)", ["-c:v", "libopenh264"], "yuv420p"),
 ]
-BITRATE_ENCODERS = {"h264_mf", "libopenh264"}  # no quality mode: give them a bitrate
+BITRATE_ENCODERS = {"h264_mf", "libopenh264", "hevc_mf"}  # no quality mode: give them a bitrate
+CODEC_ENCODERS = {
+    "h264": ENCODERS,
+    "hevc": [
+        ("hevc_nvenc", "NVIDIA NVENC (HEVC)", ["-c:v", "hevc_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-tag:v", "hvc1"], "yuv420p"),
+        ("hevc_qsv", "Intel Quick Sync (HEVC)", ["-c:v", "hevc_qsv", "-global_quality", "24", "-tag:v", "hvc1"], "nv12"),
+        ("hevc_amf", "AMD AMF (HEVC)", ["-c:v", "hevc_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24", "-tag:v", "hvc1"], "yuv420p"),
+        ("hevc_mf", "Windows Media Foundation (HEVC)", ["-c:v", "hevc_mf", "-tag:v", "hvc1"], "yuv420p"),
+    ],
+    "av1": [
+        ("av1_nvenc", "NVIDIA NVENC (AV1)", ["-c:v", "av1_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "30", "-b:v", "0"], "yuv420p"),
+        ("av1_qsv", "Intel Quick Sync (AV1)", ["-c:v", "av1_qsv", "-global_quality", "30"], "nv12"),
+        ("av1_amf", "AMD AMF (AV1)", ["-c:v", "av1_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "30", "-qp_p", "32"], "yuv420p"),
+        ("libsvtav1", "SVT-AV1 (software)", ["-c:v", "libsvtav1", "-preset", "8", "-crf", "32"], "yuv420p"),
+    ],
+}
 
 
 class Cancelled(Exception):
@@ -84,11 +109,16 @@ def probe(ffprobe, path):
     for s in data["streams"]:
         for k, v in (s.get("tags") or {}).items():
             tags[f"{s.get('codec_type')}:{k}"] = v
+    num = lambda v: int(v) if str(v or "").isdigit() else 0  # noqa: E731
     return {
         "width": int(video["width"]), "height": int(video["height"]),
         "duration": float(data["format"].get("duration") or video.get("duration") or 0),
         "fps": round(fps, 3), "vcodec": video.get("codec_name"), "acodec": audio.get("codec_name") if audio else None,
         "hasAudio": bool(audio), "size": int(data["format"].get("size") or 0), "tags": tags,
+        "bitrate": num(data["format"].get("bit_rate")), "vbitrate": num(video.get("bit_rate")),
+        "abitrate": num(audio.get("bit_rate")) if audio else 0, "pixfmt": video.get("pix_fmt"),
+        "profile": video.get("profile"), "sampleRate": num(audio.get("sample_rate")) if audio else 0,
+        "channels": int(audio.get("channels") or 0) if audio else 0, "container": data["format"].get("format_long_name"),
     }
 
 
@@ -105,19 +135,20 @@ def probe_audio(ffprobe, path):
 _encoder_cache = {}
 
 
-def detect_encoder(ffmpeg):
-    if ffmpeg in _encoder_cache:
-        return _encoder_cache[ffmpeg]
-    for name, label, args, pix in ENCODERS:
+def detect_encoder(ffmpeg, codec="h264"):
+    key = (ffmpeg, codec)
+    if key in _encoder_cache:
+        return _encoder_cache[key]
+    for name, label, args, pix in CODEC_ENCODERS.get(codec, ENCODERS):
         cmd = [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=0.3",
                "-vf", f"format={pix}", *args, *(["-b:v", "1M"] if name in BITRATE_ENCODERS else []), "-f", "null", "-"]
         try:
             if _run(cmd, timeout=30).returncode == 0:
-                _encoder_cache[ffmpeg] = (name, label, args, pix)
-                return _encoder_cache[ffmpeg]
+                _encoder_cache[key] = (name, label, args, pix)
+                return _encoder_cache[key]
         except subprocess.TimeoutExpired:
             continue
-    raise RuntimeError("No working H.264 encoder found in ffmpeg")
+    raise RuntimeError(f"No working {codec.upper()} encoder found in ffmpeg")
 
 
 def _even(v):
@@ -146,8 +177,9 @@ def _zoom_expr(z0, z1, length, ease):
     return f"({z0:.5f}+({z1 - z0:.5f})*{p})"
 
 
-def build_geometry(info, spec, length):
-    """Rotate/flip -> crop -> (animated) zoom. Returns (filter_complex, "[vgeo]", (out_w, out_h))."""
+def build_geometry(info, spec, length, src="[0:v]", mask_name=None):
+    """Rotate/flip -> (logo areas filled in) -> crop -> (animated) zoom. `src`: the input label; `mask_name`: the
+    removelogo mask file of spec["blurs"]. Returns (filter_complex, "[vgeo]", (out_w, out_h))."""
     rot = int(spec.get("rotate") or 0) % 360
     rw, rh = rotated_size(info, rot)
     pre = {0: [], 90: ["transpose=1"], 180: ["transpose=1", "transpose=1"], 270: ["transpose=2"]}[rot]
@@ -163,8 +195,10 @@ def build_geometry(info, spec, length):
     z0 = float(spec.get("zoom") or 1)
     z1 = float(spec.get("zoomEnd") or z0) if spec.get("zoomAnimate") else z0
     px, py = float(spec.get("panX", 0.5)), float(spec.get("panY", 0.5))
+    if mask_name:
+        pre.append(f"removelogo=f={mask_name}")
     head = ",".join(pre) + "," if pre else ""
-    base = f"[0:v]{head}crop={cw}:{ch}:{cx}:{cy}"
+    base = f"{src}{head}crop={cw}:{ch}:{cx}:{cy}"
     bg = spec.get("background") or "black"
     color = bg if re.fullmatch(r"#[0-9a-fA-F]{6}", bg) else "#000000"
     animated = abs(z1 - z0) > 1e-3
@@ -178,7 +212,7 @@ def build_geometry(info, spec, length):
             sw, sh = cw / z0, ch / z0
             sx = cx + min(max(px * cw - sw / 2, 0), cw - sw)
             sy = cy + min(max(py * ch - sh / 2, 0), ch - sh)
-            chain = f"[0:v]{head}crop={int(sw)}:{int(sh)}:{int(sx)}:{int(sy)},scale={ow}:{oh}:flags=lanczos,setsar=1[vgeo]"
+            chain = f"{src}{head}crop={int(sw)}:{int(sh)}:{int(sx)}:{int(sy)},scale={ow}:{oh}:flags=lanczos,setsar=1[vgeo]"
             return chain, "[vgeo]", (ow, oh)
         # zoom out = the cropped frame shrinks inside the output frame, background fills the rest
         fw, fh = _even(ow * z0), _even(oh * z0)
@@ -210,7 +244,7 @@ def build_geometry(info, spec, length):
 
 
 # ---------- color grading ----------
-LUT_KEYS = ("brightness", "contrast", "saturation", "temperature", "tint", "gamma", "fade")  # baked into the 3D LUT
+LUT_KEYS = ("brightness", "contrast", "saturation", "hue", "temperature", "tint", "gamma", "fade")  # baked into the 3D LUT
 COLOR_KEYS = LUT_KEYS + ("vignette", "sharpen")
 
 
@@ -233,12 +267,18 @@ def color_transform(color):
            [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0],
            [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0],
            [0, 0, 0, 1]]
+    a = math.radians(180 * v["hue"])  # hue rotation, luma kept (as SVG's hueRotate)
+    hc, hs = math.cos(a), math.sin(a)
+    hue = [[0.213 + 0.787 * hc - 0.213 * hs, 0.715 - 0.715 * hc - 0.715 * hs, 0.072 - 0.072 * hc + 0.928 * hs, 0],
+           [0.213 - 0.213 * hc + 0.143 * hs, 0.715 + 0.285 * hc + 0.140 * hs, 0.072 - 0.072 * hc - 0.283 * hs, 0],
+           [0.213 - 0.213 * hc - 0.787 * hs, 0.715 - 0.715 * hc + 0.715 * hs, 0.072 + 0.928 * hc + 0.072 * hs, 0],
+           [0, 0, 0, 1]]
     kt, kg = 0.12 * v["temperature"], 0.10 * v["tint"]
     temp = [[1 + kt, 0, 0, 0], [0, 1 - kg, 0, 0], [0, 0, 1 - kt, 0], [0, 0, 0, 1]]
     f = 0.25 * max(0.0, v["fade"])
     fade = [[1 - f, 0, 0, f], [0, 1 - f, 0, f], [0, 0, 1 - f, f], [0, 0, 0, 1]]
     m = ident
-    for step in (bright, contrast, sat, temp, fade):  # applied in this order
+    for step in (bright, contrast, sat, hue, temp, fade):  # applied in this order
         m = _matmul(step, m)
     gamma = 2 ** (-v["gamma"])
     return m, gamma
@@ -375,12 +415,70 @@ def texture_graph(tex, vlabel, ow, oh, fps, length, file_index=None):
     return graph, return_label
 
 
+def segments_of(spec, info):
+    """The scene edit's parts [(start, end)] of the source in play order, or None for a plain trim."""
+    dur = info["duration"]
+    segs = []
+    for g in spec.get("segments") or []:
+        a, b = max(0.0, float(g.get("start") or 0)), min(dur, float(g.get("end") or dur))
+        if b - a >= 0.05:
+            segs.append((a, b))
+    return segs or None
+
+
+def _segment_graph(info, segs):
+    """Cut the parts out of input 0 and join them: (graph, video label, audio label or None)."""
+    graph, pairs = [], []
+    for i, (a, b) in enumerate(segs):
+        graph.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[sv{i}]")
+        pair = f"[sv{i}]"
+        if info["hasAudio"]:
+            graph.append(f"[0:a:0]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[sa{i}]")
+            pair += f"[sa{i}]"
+        pairs.append(pair)
+    av = 1 if info["hasAudio"] else 0
+    graph.append(f"{''.join(pairs)}concat=n={len(segs)}:v=1:a={av}[segv]" + ("[sega]" if av else ""))
+    return ";".join(graph), "[segv]", "[sega]" if av else None
+
+
+def _drawtext(text, files, oh, enable=None):
+    fs = max(8, round(oh * float(text.get("size") or 6) / 100))
+    op = float(text.get("opacity", 1))
+    dt = [f"fontfile={files['font']}", f"textfile={files['text']}", "expansion=none",
+          f"fontsize={fs}", f"fontcolor={_rgba(text.get('color'), op)}", "line_spacing=" + str(round(fs * 0.15)),
+          f"x=(w-text_w)*{float(text.get('x', 0.5)):.4f}", f"y=(h-text_h)*{float(text.get('y', 0.9)):.4f}"]
+    outline = float(text.get("outline") or 0)
+    if outline > 0:
+        dt += [f"borderw={max(1, round(fs * outline / 100))}", f"bordercolor={_rgba(text.get('outlineColor'), op)}"]
+    if text.get("box"):
+        dt += ["box=1", f"boxcolor={_rgba(text.get('boxColor'), float(text.get('boxOpacity', 0.5)) * op)}",
+               f"boxborderw={round(fs * 0.35)}"]
+    if text.get("align") == "center":  # subtitles: each line centred in the block
+        dt.append("text_align=C")
+    if enable:
+        dt.append(f"enable='{enable}'")
+    return "drawtext=" + ":".join(dt)
+
+
+def _db(v):
+    return min(max(float(v or 0), -12), 12)
+
+
 def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files=None, image_inputs=None,
-                texture_input=None):
-    """Full filter graph: geometry -> color -> texture -> images -> texts -> speed -> fades -> pixel format (+ audio).
+                texture_input=None, mask_name=None, track_inputs=None, sub_files=None):
+    """Full filter graph: (scene edit) -> geometry -> color -> texture -> images -> texts -> subtitles -> speed ->
+    fades -> frame rate / size -> pixel format, and the audio: original (cleaned) + music, voiceover ducking the
+    rest, effects, EQ, loudness, fades.
     `text_files`: [(text, {"font", "text"})]; `image_inputs`: [(input index, image)]; `texture_input`: the input
-    index of a texture file. Returns (graph, vlabel, alabel, size, out_len)."""
-    graph, vlabel, (ow, oh) = build_geometry(info, spec, length)
+    index of a texture file; `mask_name`: the logo mask file; `track_inputs`: [(input index, track)];
+    `sub_files`: [(line, {"font", "text"})] for the subtitle lines. Returns (graph, vlabel, alabel, size, out_len)."""
+    segs = segments_of(spec, info)
+    pre, src_v, src_a = "", "[0:v]", "[0:a:0]" if info["hasAudio"] else None
+    if segs:
+        pre, src_v, src_a = _segment_graph(info, segs)
+    graph, vlabel, (ow, oh) = build_geometry(info, spec, length, src_v, mask_name)
+    if pre:
+        graph = pre + ";" + graph
     color = spec.get("color") or {}
     speed = min(max(float(spec.get("speed") or 1), 0.25), 4.0)
     out_len = length / speed
@@ -413,24 +511,15 @@ def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files
         graph += (f";[{index}:v]scale={lw}:-2,format=rgba,colorchannelmixer=aa={float(img.get('opacity', 1)):.3f}[img{n}];"
                   f"{vlabel}[img{n}]overlay={at}[vimg{n}]")
         vlabel = f"[vimg{n}]"
-    drawn = []
-    for text, files in text_files or []:
-        fs = max(8, round(oh * float(text.get("size") or 6) / 100))
-        op = float(text.get("opacity", 1))
-        dt = [f"fontfile={files['font']}", f"textfile={files['text']}", "expansion=none",
-              f"fontsize={fs}", f"fontcolor={_rgba(text.get('color'), op)}", "line_spacing=" + str(round(fs * 0.15)),
-              f"x=(w-text_w)*{float(text.get('x', 0.5)):.4f}", f"y=(h-text_h)*{float(text.get('y', 0.9)):.4f}"]
-        outline = float(text.get("outline") or 0)
-        if outline > 0:
-            dt += [f"borderw={max(1, round(fs * outline / 100))}", f"bordercolor={_rgba(text.get('outlineColor'), op)}"]
-        if text.get("box"):
-            dt += ["box=1", f"boxcolor={_rgba(text.get('boxColor'), float(text.get('boxOpacity', 0.5)) * op)}",
-                   f"boxborderw={round(fs * 0.35)}"]
-        drawn.append("drawtext=" + ":".join(dt))
+    drawn = [_drawtext(text, files, oh) for text, files in text_files or []]
+    # subtitle lines are in output time; here, before the speed change, t runs `speed` times faster
+    drawn += [_drawtext(line, files, oh, f"between(t,{float(line['start']) * speed:.3f},{float(line['end']) * speed:.3f})")
+              for line, files in sub_files or []]
     if drawn:
         graph += f";{vlabel}{','.join(drawn)}[vtext]"
         vlabel = "[vtext]"
 
+    out = spec.get("output") or {}
     timing = []
     if abs(speed - 1) > 1e-3:
         timing.append(f"setpts=PTS/{speed:.5f}")
@@ -438,44 +527,109 @@ def build_graph(info, spec, length, lut_name=None, pix_fmt="yuv420p", text_files
         timing.append(f"fade=t=in:st=0:d={fade_in:.3f}")
     if fade_out > 0:
         timing.append(f"fade=t=out:st={out_len - fade_out:.3f}:d={fade_out:.3f}")
+    if float(out.get("fps") or 0) > 0:
+        timing.append(f"fps={min(float(out['fps']), 120):g}")
+    height = int(float(out.get("height") or 0))
+    if 0 < height and height != oh:  # resize, aspect kept
+        nw, nh = _encodable(ow * height / oh, height)
+        timing.append(f"scale={nw}:{nh}:flags=lanczos,setsar=1")
+        ow, oh = nw, nh
     timing.append(f"format={pix_fmt}")  # pixel format the encoder accepts
     graph += f";{vlabel}{','.join(timing)}[vout]"
     vlabel = "[vout]"
 
-    # audio: original track (speed-matched) and/or background music (input #1), mixed, then faded
-    tracks = []
-    if info["hasAudio"] and not spec.get("mute"):
-        achain = [_atempo_chain(speed)] if abs(speed - 1) > 1e-3 else []
+    # audio: original (cleaned, speed-matched) + music = the bed; voiceover over it (ducking it), then effects
+    audio = spec.get("audio") or {}
+    norm = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    bed = []
+    if src_a and not spec.get("mute"):
+        achain = [norm]
+        denoise = min(max(float(audio.get("denoise") or 0), 0), 100)
+        if denoise > 0:
+            achain += ["highpass=f=70", f"afftdn=nr={6 + 0.3 * denoise:.1f}:nf=-30:tn=1"]
+        if abs(speed - 1) > 1e-3:
+            achain.append(_atempo_chain(speed))
         volume = float(spec.get("volume", 1))
         if abs(volume - 1) > 1e-3:
             achain.append(f"volume={max(volume, 0):.3f}")
-        graph += f";[0:a:0]{','.join(achain) or 'anull'}[aorig]"
-        tracks.append("[aorig]")
+        graph += f";{src_a}{','.join(achain)}[aorig]"
+        bed.append("[aorig]")
     music = spec.get("music") or {}
     if music.get("path"):
         mvol = max(float(music.get("volume", 1)), 0)
-        graph += f";[1:a:0]atrim=duration={out_len:.3f},asetpts=PTS-STARTPTS,volume={mvol:.3f}[amusic]"
-        tracks.append("[amusic]")
+        graph += f";[1:a:0]{norm},atrim=duration={out_len:.3f},asetpts=PTS-STARTPTS,volume={mvol:.3f}[amusic]"
+        bed.append("[amusic]")
+    voices, effects = [], []
+    for n, (index, tr) in enumerate(track_inputs or []):
+        at_ms = max(0.0, float(tr.get("at") or 0)) * 1000
+        graph += (f";[{index}:a:0]{norm},volume={max(float(tr.get('volume', 1)), 0):.3f},"
+                  f"adelay=delays={at_ms:.0f}:all=1[atr{n}]")
+        (voices if tr.get("kind") == "voice" else effects).append(f"[atr{n}]")
+
+    def mixed(labels, name):
+        nonlocal graph
+        if len(labels) == 1:
+            return labels[0]
+        graph += f";{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[{name}]"
+        return f"[{name}]"
+
+    parts = []
+    if bed:
+        parts.append(mixed(bed, "abed"))
+    if voices:
+        voice = mixed(voices, "avoice")  # (mixed() adds to the graph: never inside a `graph +=` expression)
+        if parts and audio.get("duck", True):  # the bed dips while the voice speaks
+            # the key is padded to the full length: sidechaincompress stops when its key ends
+            graph += (f";{voice}asplit[avk0][avm];[avk0]apad=whole_dur={out_len:.3f}[avk];{parts[0]}[avk]sidechaincompress=threshold=0.04:ratio=8:"
+                      f"attack=15:release=350:makeup=1[abedd]")
+            parts, voice = ["[abedd]"], "[avm]"
+        parts.append(voice)
+    parts += effects
 
     alabel = None
-    if tracks:
-        fades = []
+    if parts:
+        post = []
+        if any(_db(audio.get(k)) for k in ("bass", "mid", "treble")):
+            post += [f"bass=g={_db(audio.get('bass')):.1f}:f=110", f"equalizer=f=1200:t=o:w=1.5:g={_db(audio.get('mid')):.1f}",
+                     f"treble=g={_db(audio.get('treble')):.1f}:f=5500"]
+        if audio.get("normalize"):
+            post.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+        post += ["apad", f"atrim=duration={out_len:.3f}"]
         if fade_in > 0:
-            fades.append(f"afade=t=in:st=0:d={fade_in:.3f}")
+            post.append(f"afade=t=in:st=0:d={fade_in:.3f}")
         if fade_out > 0:
-            fades.append(f"afade=t=out:st={out_len - fade_out:.3f}:d={fade_out:.3f}")
-        mix = f"amix=inputs=2:duration=longest:normalize=0," if len(tracks) == 2 else ""
-        # pad with silence + trim so the audio track always spans the whole video (e.g. short music, no loop)
-        graph += f";{''.join(tracks)}{mix}apad,atrim=duration={out_len:.3f}{''.join(',' + f for f in fades)}[aout]"
+            post.append(f"afade=t=out:st={out_len - fade_out:.3f}:d={fade_out:.3f}")
+        # padded with silence + trimmed, so the audio always spans the whole video (e.g. short music, no loop)
+        last = mixed(parts, "amixall")  # before `graph +=`: mixed() adds to the graph
+        graph += f";{last}{','.join(post)}[aout]"
         alabel = "[aout]"
     return graph, vlabel, alabel, (ow, oh), out_len
 
 
-def _encoder_args(ffmpeg, ow, oh, fps):
-    name, label, enc_args, pix = detect_encoder(ffmpeg)
+def _encoder_args(ffmpeg, ow, oh, fps, out=None):
+    """(label, encoder args, pixel format) for the output: `out` is the spec's "output" (codec, bitrate)."""
+    out = out or {}
+    name, label, enc_args, pix = detect_encoder(ffmpeg, out.get("codec") if out.get("codec") in CODEC_ENCODERS else "h264")
+    kbps = int(float(out.get("bitrate") or 0))
+    if kbps > 0:  # a fixed bitrate instead of the quality mode
+        rc = {"nvenc": ["-rc", "vbr"], "amf": ["-rc", "vbr_peak"]}.get(name.split("_")[-1], [])
+        tag = enc_args[enc_args.index("-tag:v"):enc_args.index("-tag:v") + 2] if "-tag:v" in enc_args else []
+        return label, ["-c:v", name, *rc, "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.5)}k",
+                       "-bufsize", f"{kbps * 2}k", *tag], pix
     args = list(enc_args)
+    crf = int(float(out.get("crf") or 0))
+    if crf:
+        crf = min(max(crf, 14), 40)
+        q = min(crf + {"hevc": 2, "av1": 8}.get(out.get("codec"), 0), 63)
+        for flag in ("-cq", "-global_quality", "-crf", "-qp_i"):
+            if flag in args:
+                args[args.index(flag) + 1] = str(q)
+        if "-qp_p" in args:
+            args[args.index("-qp_p") + 1] = str(min(q + 2, 63))
     if name in BITRATE_ENCODERS:
         kbps = int(min(max(ow * oh * (fps or 30) * 0.12 / 1000, 2500), 20000))
+        if crf:  # no quality mode: every 6 steps of CRF halves / doubles the bitrate
+            kbps = int(min(max(kbps * 2 ** ((22 - crf) / 6), 500), 40000))
         args += ["-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.5)}k", "-bufsize", f"{kbps * 2}k"]
     return label, args, pix
 
@@ -505,10 +659,40 @@ def _run_ffmpeg(cmd, workdir, out_len, dst, on_progress, should_cancel):
         raise RuntimeError("ffmpeg failed: " + "".join(stderr_lines).strip()[-300:])
 
 
+def write_mask(path, w, h, boxes):
+    """A removelogo mask (binary PGM, white = fill in) of the logo areas in a w x h frame."""
+    rows = bytearray(w * h)
+    for g in boxes:
+        x0, y0 = max(0, int(g["x"])), max(0, int(g["y"]))
+        x1, y1 = min(w, int(g["x"] + g["w"])), min(h, int(g["y"] + g["h"]))
+        for y in range(y0, y1):
+            rows[y * w + x0:y * w + x1] = b"\xff" * max(0, x1 - x0)
+    with open(path, "wb") as fh:
+        fh.write(f"P5 {w} {h} 255\n".encode() + bytes(rows))
+
+
+def _font_file(workdir, font, n):
+    name = f"font{n}" + os.path.splitext(font)[1].lower()
+    if not os.path.exists(os.path.join(workdir, name)):
+        shutil.copyfile(font, os.path.join(workdir, name))
+    return name
+
+
+def _text_file(workdir, name, content):
+    # newline="\n": a CRLF would be drawn as two line breaks
+    with open(os.path.join(workdir, name), "w", encoding="utf-8", newline="\n") as f:
+        f.write(content.replace("\r", "").strip())
+    return name
+
+
 def export(ffmpeg, src, dst, info, spec, on_progress=None, should_cancel=None):
-    start = max(0.0, float(spec.get("start") or 0))
-    end = float(spec.get("end") or info["duration"]) or info["duration"]
-    length = max(0.1, end - start)
+    segs = segments_of(spec, info)
+    if segs:
+        start, length = 0.0, sum(b - a for a, b in segs)
+    else:
+        start = max(0.0, float(spec.get("start") or 0))
+        end = float(spec.get("end") or info["duration"]) or info["duration"]
+        length = max(0.1, end - start)
 
     # files referenced from the graph are put in a temp dir and used by relative name (no Windows path escaping)
     workdir = tempfile.mkdtemp(prefix="grabber-edit-")
@@ -517,41 +701,63 @@ def export(ffmpeg, src, dst, info, spec, on_progress=None, should_cancel=None):
         if any(float((spec.get("color") or {}).get(k) or 0) for k in LUT_KEYS):
             lut_name = "grade.cube"
             write_lut(os.path.join(workdir, lut_name), spec.get("color"))
+        mask_name = None
+        boxes = [g for g in spec.get("blurs") or [] if float(g.get("w") or 0) >= 2 and float(g.get("h") or 0) >= 2]
+        if boxes:
+            mask_name = "logo.pgm"
+            write_mask(os.path.join(workdir, mask_name), *rotated_size(info, int(spec.get("rotate") or 0) % 360), boxes)
         text_files = []
         for n, text in enumerate(spec_texts(spec)):
             if not ((text.get("content") or "").strip() and text.get("font") and os.path.isfile(text["font"])):
                 continue
-            font_name = f"font{n}" + os.path.splitext(text["font"])[1].lower()
-            shutil.copyfile(text["font"], os.path.join(workdir, font_name))
-            # newline="\n": a CRLF would be drawn as two line breaks
-            with open(os.path.join(workdir, f"text{n}.txt"), "w", encoding="utf-8", newline="\n") as f:
-                f.write(text["content"].replace("\r", "").strip())
-            text_files.append((text, {"font": font_name, "text": f"text{n}.txt"}))
+            text_files.append((text, {"font": _font_file(workdir, text["font"], n),
+                                      "text": _text_file(workdir, f"text{n}.txt", text["content"])}))
+        sub_files = []
+        subs = spec.get("subtitles") or {}
+        if subs.get("font") and os.path.isfile(subs["font"]):
+            font = _font_file(workdir, subs["font"], "sub")
+            for n, line in enumerate(subs.get("lines") or []):
+                if (line.get("text") or "").strip() and float(line.get("end") or 0) > float(line.get("start") or 0):
+                    sub_files.append(({**subs, **line}, {"font": font, "text": _text_file(workdir, f"sub{n}.txt", line["text"])}))
 
-        cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src]
+        cmd = [ffmpeg, "-hide_banner", "-v", "error", "-y"]
+        cmd += ["-i", src] if segs else ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src]
         music = spec.get("music") or {}
         if music.get("path"):  # input #1
             if music.get("loop", True):
                 cmd += ["-stream_loop", "-1"]
             cmd += ["-ss", f"{max(float(music.get('offset') or 0), 0):.3f}", "-i", music["path"]]
+        n_in = 2 if music.get("path") else 1
         image_inputs = []
         for img in spec_images(spec):
             if img.get("path") and os.path.isfile(img["path"]):
-                image_inputs.append(((2 if music.get("path") else 1) + len(image_inputs), img))
+                image_inputs.append((n_in, img))
                 cmd += ["-i", img["path"]]
+                n_in += 1
         texture_input = None
         tex = spec_texture(spec)
         if tex and tex["kind"] == "file":  # looped: a video forever, an image as a still stream
-            texture_input = (2 if music.get("path") else 1) + len(image_inputs)
+            texture_input = n_in
             still = os.path.splitext(tex["path"])[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")
             cmd += (["-loop", "1"] if still else ["-stream_loop", "-1"]) + ["-i", tex["path"]]
+            n_in += 1
+        track_inputs = []
+        for tr in spec.get("tracks") or []:
+            if tr.get("path") and os.path.isfile(tr["path"]):
+                track_inputs.append((n_in, tr))
+                cmd += ["-i", tr["path"]]
+                n_in += 1
 
-        geo_size = build_geometry(info, spec, length)[2]
-        label, enc_args, pix = _encoder_args(ffmpeg, *geo_size, info["fps"])
-        graph, vlabel, alabel, (ow, oh), out_len = build_graph(info, spec, length, lut_name, pix, text_files, image_inputs,
-                                                               texture_input)
+        out = spec.get("output") or {}
+        graph, vlabel, alabel, (ow, oh), out_len = build_graph(info, spec, length, lut_name, "yuv420p", text_files,
+                                                               image_inputs, texture_input, mask_name, track_inputs,
+                                                               sub_files)
+        label, enc_args, pix = _encoder_args(ffmpeg, ow, oh, float(out.get("fps") or 0) or info["fps"], out)
+        if pix != "yuv420p":
+            graph = graph.replace("format=yuv420p[vout]", f"format={pix}[vout]")
+        abr = int(float(out.get("audioBitrate") or 192))
         cmd += ["-filter_complex", graph, "-map", vlabel, *enc_args]
-        cmd += ["-map", alabel, "-c:a", "aac", "-b:a", "192k"] if alabel else ["-an"]
+        cmd += ["-map", alabel, "-c:a", "aac", "-b:a", f"{min(max(abr, 64), 320)}k"] if alabel else ["-an"]
         cmd += [*(STRIP_ARGS if spec.get("stripMetadata", True) else ["-map_metadata", "0"]),
                 "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", dst]
         _run_ffmpeg(cmd, workdir, out_len, dst, on_progress, should_cancel)
@@ -560,28 +766,97 @@ def export(ffmpeg, src, dst, info, spec, on_progress=None, should_cancel=None):
     return {"path": dst, "encoder": label, "width": ow, "height": oh}
 
 
+def still_clip(ffmpeg, image, dst, seconds, size=None):
+    """A `seconds` long silent clip of a picture (for an intro / outro card)."""
+    w, h = size or (1920, 1080)
+    vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+          f"setsar=1,fps=30,format=yuv420p")
+    r = _run([ffmpeg, "-hide_banner", "-v", "error", "-y", "-loop", "1", "-t", f"{seconds:.2f}", "-i", image,
+              "-f", "lavfi", "-t", f"{seconds:.2f}", "-i", "anullsrc=r=48000:cl=stereo", "-vf", vf,
+              "-c:v", "libopenh264", "-b:v", "6M", "-c:a", "aac", "-shortest", dst])
+    if r.returncode != 0:
+        raise RuntimeError("Can't make a clip of the picture: " + r.stderr.strip()[-200:])
+    return dst
+
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
+
+def quality_check(ffmpeg, ffprobe, path, expected=None, quiet=()):
+    """Problems in a finished video: black stretches, long silences, clipped audio, a length that is off.
+    `quiet`: [(start, end)] stretches meant to be silent (picture cards), not reported.
+    Returns {"ok", "issues": [text], "black": [[start, length]], "silence": [[start, length]], "peak": dB, "duration"}."""
+    info = probe(ffprobe, path)
+    cmd = [ffmpeg, "-hide_banner", "-nostats", "-i", path, "-vf", "scale=320:-2,blackdetect=d=0.5:pix_th=0.08"]
+    cmd += ["-af", "silencedetect=n=-45dB:d=2,volumedetect"] if info["hasAudio"] else ["-an"]
+    r = _run(cmd + ["-f", "null", "-"])
+    err = r.stderr
+    black = [[float(a), float(d)] for a, d in re.findall(r"black_start:([\d.]+) black_end:[\d.]+ black_duration:([\d.]+)", err)]
+    silence = []
+    for m in re.finditer(r"silence_start: ([\d.]+)", err):
+        rest = re.search(r"silence_duration: ([\d.]+)", err[m.end():])
+        silence.append([float(m.group(1)), float(rest.group(1)) if rest else info["duration"] - float(m.group(1))])
+    peak = re.search(r"max_volume: (-?[\d.]+) dB", err)
+    peak = float(peak.group(1)) if peak else None
+    mmss = lambda t: f"{int(t // 60)}:{t % 60:04.1f}"  # noqa: E731
+    issues = [f"Black picture at {mmss(a)} for {d:.1f}s" for a, d in black]
+    issues += [f"Silent at {mmss(a)} for {d:.1f}s" for a, d in silence
+               if not any(qa - 0.2 <= a and a + d <= qb + 0.2 for qa, qb in quiet)]
+    if not info["hasAudio"]:
+        issues.append("No sound track")
+    if peak is not None and peak >= -0.1:
+        issues.append(f"Sound clips (peak {peak:.1f} dB): turn the volume down a little")
+    if expected and abs(info["duration"] - expected) > 1.0:
+        issues.append(f"Length is {info['duration']:.1f}s, expected {expected:.1f}s")
+    return {"ok": not issues, "issues": issues, "black": black, "silence": silence, "peak": peak,
+            "duration": info["duration"], "width": info["width"], "height": info["height"]}
+
+
 FRAME_KEYS = ("rotate", "flipH", "flipV", "crop", "zoom", "panX", "panY", "zoomAnimate", "zoomEnd", "zoomEase",
-              "background", "start", "end")  # what is set on the video's own picture
+              "background", "start", "end", "segments", "blurs")  # what is set on the video's own picture
 
 
 def export_with_clips(ffmpeg, ffprobe, src, dst, info, spec, on_progress=None, should_cancel=None):
-    """export(), plus the clips in spec["append"] joined at the end:
-    1. the video's own frame (trim, rotate, crop, zoom, background) - set on its own picture,
-    2. the clips are fitted into that frame (blurred background) and joined after it,
-    3. color, texts, logo, music, speed, volume and fades go over the whole joined video."""
-    clips = [c for c in spec.get("append") or [] if c and os.path.isfile(c)]
-    if not clips:
+    """export(), plus intro clips (spec["prepend"]) before it and clips (spec["append"]) after it:
+    1. the video's own frame (trim / scenes, rotate, crop, zoom, background, logo areas, noise reduction) - set on its
+       own picture,
+    2. the clips (a picture becomes an `imageSeconds` card) are fitted into that frame (blurred background) and joined,
+    3. color, texts, subtitles, logo, music, voiceover, speed, volume and fades go over the whole joined video."""
+    ok = lambda c: c and os.path.isfile(c)  # noqa: E731
+    before = [c for c in spec.get("prepend") or [] if ok(c)]
+    after = [c for c in spec.get("append") or [] if ok(c)]
+    if not before and not after:
         return export(ffmpeg, src, dst, info, spec, on_progress, should_cancel)
     step = lambda a, b: (lambda f: on_progress and on_progress(a + (b - a) * f))  # noqa: E731
     workdir = tempfile.mkdtemp(prefix="grabber-join-")
     try:
         framed = os.path.join(workdir, "framed.mp4")
-        export(ffmpeg, src, framed, info, {**{k: spec[k] for k in FRAME_KEYS if k in spec}, "stripMetadata": True},
-               step(0, 0.3), should_cancel)
+        audio = spec.get("audio") or {}
+        own = {**{k: spec[k] for k in FRAME_KEYS if k in spec}, "stripMetadata": True,
+               "audio": {"denoise": audio.get("denoise", 0)}}
+        export(ffmpeg, src, framed, info, own, step(0, 0.3), should_cancel)
+        size = (lambda i: (i["width"], i["height"]))(probe(ffprobe, framed))
+        seconds = min(max(float(spec.get("imageSeconds") or 3), 0.5), 30)
+        clips = []
+        for n, c in enumerate(before + [framed] + after):
+            if c != framed and os.path.splitext(c)[1].lower() in IMAGE_EXTS:
+                c = still_clip(ffmpeg, c, os.path.join(workdir, f"card{n}.mp4"), seconds, size)
+            clips.append(c)
         joined = os.path.join(workdir, "joined.mp4")
-        merge(ffmpeg, [framed, *clips], [probe(ffprobe, p) for p in (framed, *clips)], joined,
-              {"size": "first", "fit": "blur", "transition": 0, "stripMetadata": True}, step(0.3, 0.55), should_cancel)
-        rest = {k: v for k, v in spec.items() if k not in FRAME_KEYS and k != "append"}
+        infos = [probe(ffprobe, p) for p in clips]
+        merge(ffmpeg, clips, infos, joined,
+              {"size": "first" if not before else None, "fit": "blur", "transition": 0, "stripMetadata": True,
+               "frame": size}, step(0.3, 0.55), should_cancel)
+        rest = {k: v for k, v in spec.items() if k not in FRAME_KEYS and k not in ("append", "prepend")}
+        rest["audio"] = {k: v for k, v in audio.items() if k != "denoise"}
+        # subtitles and voiceover are timed on this video: move them past the intro (output time, after speed)
+        shift = sum(i["duration"] for i in infos[:len(before)]) / min(max(float(spec.get("speed") or 1), 0.25), 4)
+        if shift:
+            rest["tracks"] = [{**t, "at": float(t.get("at") or 0) + shift} for t in spec.get("tracks") or []]
+            if spec.get("subtitles"):
+                subs = spec["subtitles"]
+                rest["subtitles"] = {**subs, "lines": [{**ln, "start": ln["start"] + shift, "end": ln["end"] + shift}
+                                                       for ln in subs.get("lines") or []]}
         return export(ffmpeg, joined, dst, probe(ffprobe, joined), rest, step(0.55, 1), should_cancel)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -627,6 +902,8 @@ def merge(ffmpeg, clips, infos, dst, opts, on_progress=None, should_cancel=None)
         raise ValueError("Add at least two clips to merge.")
     if opts.get("size") in MERGE_SIZES:
         W, H = MERGE_SIZES[opts["size"]]
+    elif opts.get("frame"):  # a given frame size (the edited video's)
+        W, H = _encodable(*opts["frame"])
     else:
         W, H = _encodable(infos[0]["width"], infos[0]["height"])
     fit = opts.get("fit") or "blur"

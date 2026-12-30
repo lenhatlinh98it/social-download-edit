@@ -48,7 +48,8 @@ const RATIOS = { "9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1, "4:5": 4 / 5, "4:3": 
 const MIN_CROP = 32;
 const POS_STEPS = [0.03, 0.5, 0.97];
 const HIST_KEYS = ["rotate", "flipH", "flipV", "ratio", "crop", "zoom", "panX", "panY", "bg", "bgColor", "zoomAnimate",
-  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "texture", "start", "end", "append"];
+  "zoomEnd", "zoomEase", "color", "speed", "volume", "mute", "fadeIn", "fadeOut", "music", "texts", "images", "texture", "start", "end", "append",
+  "segments", "blurs", "audio", "tracks", "subs", "prepend", "imageSeconds", "output"]; // the last line: edplus.js
 let fontList = [];
 const fontFamilies = {}; // font file path -> loaded CSS family
 let defaultFontPath = "";
@@ -61,7 +62,7 @@ function defaultText() {
     box: false, boxColor: "#000000", boxOpacity: 0.5, x: 0.5, y: 0.9 };
 }
 const COLOR_SLIDERS = [
-  ["brightness", "Brightness"], ["contrast", "Contrast"], ["saturation", "Saturation"],
+  ["brightness", "Brightness"], ["contrast", "Contrast"], ["saturation", "Saturation"], ["hue", "Hue"],
   ["temperature", "Temperature"], ["tint", "Tint"], ["gamma", "Midtones"],
   ["fade", "Fade", 0], ["vignette", "Vignette", 0], ["sharpen", "Sharpen", 0],
 ];
@@ -140,12 +141,19 @@ function colorTransform(color) {
   const kt = 0.12 * v("temperature");
   const kg = 0.1 * v("tint");
   const f = 0.25 * Math.max(0, v("fade"));
+  const a = Math.PI * v("hue"); // hue rotation, luma kept (as editor.py)
+  const hc = Math.cos(a);
+  const hs = Math.sin(a);
   const steps = [
     [[b, 0, 0, 0], [0, b, 0, 0], [0, 0, b, 0], [0, 0, 0, 1]],
     [[c, 0, 0, o], [0, c, 0, o], [0, 0, c, o], [0, 0, 0, 1]],
     [[0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0],
       [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0],
       [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0], [0, 0, 0, 1]],
+    [[0.213 + 0.787 * hc - 0.213 * hs, 0.715 - 0.715 * hc - 0.715 * hs, 0.072 - 0.072 * hc + 0.928 * hs, 0],
+      [0.213 - 0.213 * hc + 0.143 * hs, 0.715 + 0.285 * hc + 0.140 * hs, 0.072 - 0.072 * hc - 0.283 * hs, 0],
+      [0.213 - 0.213 * hc - 0.787 * hs, 0.715 - 0.715 * hc + 0.715 * hs, 0.072 + 0.928 * hc + 0.072 * hs, 0],
+      [0, 0, 0, 1]],
     [[1 + kt, 0, 0, 0], [0, 1 - kg, 0, 0], [0, 0, 1 - kt, 0], [0, 0, 0, 1]],
     [[1 - f, 0, 0, f], [0, 1 - f, 0, f], [0, 0, 1 - f, f], [0, 0, 0, 1]],
   ];
@@ -154,7 +162,7 @@ function colorTransform(color) {
   return { m, gamma: 2 ** -v("gamma") };
 }
 
-const gradeKeys = ["brightness", "contrast", "saturation", "temperature", "tint", "gamma", "fade"];
+const gradeKeys = ["brightness", "contrast", "saturation", "hue", "temperature", "tint", "gamma", "fade"];
 function gradeActive() {
   return gradeKeys.some((k) => Number(ed.color[k]));
 }
@@ -189,6 +197,7 @@ function drawRegion(ctx, region, dx, dy, dw, dh) {
   else if (ed.rotate === 270) { ctx.translate(0, rh); ctx.rotate(-Math.PI / 2); }
   ctx.drawImage(video, 0, 0, vw, vh);
   ctx.restore();
+  window.edx?.drawBlurs(ctx, region, dx, dy, dw, dh); // logo areas, filled in on export
 }
 
 function sizeCanvas(canvas, wrap, aspect) {
@@ -226,6 +235,7 @@ function render() {
   box.style.top = `${off.top - wrapRect.top + ed.crop.y * ed.srcScale}px`;
   box.style.width = `${ed.crop.w * ed.srcScale}px`;
   box.style.height = `${ed.crop.h * ed.srcScale}px`;
+  window.edx?.placeBoxes(off, wrapRect);
 
   // output: exactly what ffmpeg will produce
   const [ow, oh] = outputSize();
@@ -357,6 +367,7 @@ function drawOverlays(ctx, cw, ch, ow, oh) {
     overlayHits.push({ kind: "text", i, box: { x: (x0 - L.pad) * k, y: (y0 - L.pad) * k, w: (L.tw + 2 * L.pad) * k,
       h: (L.th + 2 * L.pad) * k, freeW: (ow - L.tw) * k, freeH: (oh - L.th) * k } });
   });
+  window.edx?.drawSubs(ctx, k, ow, oh);
   // the layer being edited gets a dashed outline
   const sel = overlayHits.find((h) => (h.kind === "text" ? h.i === ed.textSel && layerFocus === "text" : h.i === ed.imageSel && layerFocus === "image"));
   if (sel && video.paused && ed.texts.length + ed.images.length > 1) {
@@ -566,7 +577,7 @@ function drawFade(ctx, w, h) {
 /* ---------- background music preview ---------- */
 function musicPosition() {
   const m = ed.music;
-  const t = Math.max(0, (video.currentTime - ed.start) / ed.speed); // output time; music is not sped up
+  const t = Math.max(0, window.edx.outTime(video.currentTime)); // output time; music is not sped up
   const span = Math.max(m.duration - m.offset, 0.1);
   if (t >= span && !m.loop) return null;
   return m.offset + (t % span);
@@ -590,7 +601,10 @@ function syncMusic(force) {
 let rafId = 0;
 function loop() {
   render();
-  if (!video.paused) syncMusic(false);
+  if (!video.paused) {
+    syncMusic(false);
+    window.edx?.tick(); // skips cut scenes, plays the voiceover and effects
+  }
   rafId = ed.active && !video.paused ? requestAnimationFrame(loop) : 0;
 }
 function kick() {
@@ -698,6 +712,7 @@ function syncPanel() {
   $("#edExport").classList.toggle("hidden", ed.exporting);
   $("#edCancel").classList.toggle("hidden", !ed.exporting);
   $("#edSide").classList.toggle("disabled", !ed.loaded);
+  window.edx?.sync();
   kick();
 }
 
@@ -712,7 +727,7 @@ function resetEdits() {
   Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
     bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
     fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], texture: null, textSel: 0, imageSel: 0, start: 0,
-    end: ed.info ? ed.info.duration : 0, append: [] });
+    end: ed.info ? ed.info.duration : 0, append: [], ...window.edx.defaults() });
   musicEl.pause();
   musicEl.removeAttribute("src");
   if (ed.info) fitCrop(ratioValue());
@@ -912,20 +927,20 @@ $("#edReset").addEventListener("click", resetEdits);
 function renderAppend() {
   const mmss = (t) => `${Math.floor((t || 0) / 60)}:${String(Math.round((t || 0) % 60)).padStart(2, "0")}`;
   const list = ed.append || [];
-  const total = list.reduce((a, c) => a + (c.duration || 0), 0);
+  const total = list.reduce((a, c) => a + (c.image ? ed.imageSeconds || 3 : c.duration || 0), 0);
   $("#appendVal").textContent = list.length ? `+${mmss(total)}` : "";
   $("#appendList").innerHTML = list.map((c, i) => `<div class="append-row" title="${esc(c.path)}">
-      <span class="append-name">${i + 1}. ${esc(c.name)}</span><span class="mono">${mmss(c.duration)}</span>
+      <span class="append-name">${i + 1}. ${esc(c.name)}</span><span class="mono">${c.image ? "pic" : mmss(c.duration)}</span>
       <button class="icon-btn" data-up="${i}" title="Move up"${i ? "" : " disabled"}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
       <button class="icon-btn" data-rm="${i}" title="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>`).join("");
 }
 $("#appendAdd").addEventListener("click", async () => {
   if (!ed.loaded) return;
-  const items = await api.editor_probe_many();
+  const items = await api.editor_clips();
   const bad = items.filter((it) => !it.ok);
   if (bad.length) toast("error", `Can't use ${bad.length} file(s)`, bad.map((b) => b.name).join(", "));
-  const ok = items.filter((it) => it.ok).map((it) => ({ path: it.path, name: it.name, duration: it.duration }));
+  const ok = items.filter((it) => it.ok).map((it) => ({ path: it.path, name: it.name, duration: it.duration, image: !!it.image }));
   if (!ok.length) return;
   ed.append = [...(ed.append || []), ...ok];
   syncPanel();
@@ -1315,7 +1330,8 @@ function defaultSnapshot(item) {
   return withItem({ ...item, snap: null }, () => {
     Object.assign(ed, { rotate: 0, flipH: false, flipV: false, ratio: "original", zoom: 1, panX: 0.5, panY: 0.5,
       bg: "blur", zoomAnimate: false, zoomEnd: 1.3, zoomEase: true, color: {}, speed: 1, volume: 1, mute: false,
-      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], texture: null, start: 0, end: item.info.duration, append: [] });
+      fadeIn: 0, fadeOut: 0, music: null, texts: [], images: [], texture: null, start: 0, end: item.info.duration, append: [],
+      ...window.edx.defaults() });
     fitCrop(ratioValue());
     return snapshot();
   });
@@ -1452,6 +1468,7 @@ function editSpec() {
     start: ed.start, end: ed.end,
     append: (ed.append || []).map((c) => c.path),
     stripMetadata: $("#edStrip").checked,
+    ...window.edx.spec(), // scenes, logo areas, audio, voiceover, subtitles, intro, output (edplus.js)
   };
 }
 
@@ -1489,7 +1506,7 @@ function scheduleCommit() {
 function restoreSnapshot(snap) {
   editHistory.restoring = true;
   const prevMusic = ed.music?.url;
-  Object.assign(ed, { texture: null }, JSON.parse(snap));  // older snapshots have no texture
+  Object.assign(ed, { texture: null, ...window.edx.defaults() }, JSON.parse(snap));  // older snapshots lack keys
   if (ed.music?.url !== prevMusic) {
     if (ed.music) musicEl.src = ed.music.url;
     else { musicEl.pause(); musicEl.removeAttribute("src"); }
@@ -1714,6 +1731,7 @@ Object.assign(handlers, {
   editDone: (e) => {
     ed.exporting = false;
     setEdStatus(`Saved ${e.width}×${e.height} · ${e.encoder}`, 1);
+    window.edx?.showQc(e.qc);
     syncPanel();
     ed.lastExport = { path: e.path, name: e.name };
     const item = edq.items[edq.index];
