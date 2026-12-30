@@ -12,26 +12,43 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
 
 ## Steps
 
-1. **Facts.** Check every fact on Wikipedia/Wikidata before writing it: birth year and place, roles, awards,
-   marriages, death. Write nothing you could not check. Get each actor's `born` year: the age filter needs it.
+1. **Facts.** Check every fact on Wikipedia/Wikidata before writing it: birth date, roles, awards, marriages,
+   death. Write nothing you could not check. Get each actor's `born` year: their age in the film and the age filter
+   need it.
 2. **Narration** (`script`), English, in paragraphs separated by a blank line:
-   - A hook paragraph: three unnamed secrets.
-   - One paragraph per actor. **Open on a teaser, not a birth date** (user, 2026-12-09: every paragraph starting
-     "Number N is … He was born on <day month year>" made all videos read the same, a mass-produced template, and
-     full dates are dead air). The first sentence is the most surprising fact of that actor's story, taken from later
-     in the same paragraph (a prison sentence, an Oscar, a six-day marriage, a 23-hour shoot), then "<Name> played
-     <role>, …", then the birth year and place only (no day and month, unless the date itself is the story). Vary the
-     kind of teaser: a number, a contrast, a then/now, a question. Then career, setbacks, marriages, death or life now.
-     End with a line contrasting the film with the actor's life.
+   - A hook paragraph, about 15–20 s (~50–60 words) (user, 2026-12-17: only 48% of viewers were still watching
+     at 0:30, and new videos stopped getting impressions). No date, no "stories the film never told" or other
+     set-up line:
+     - Sentence 1 (≤ 12 words) is the biggest then/now shock and names the film, e.g. "Forty years after Top
+       Gun, one of its stars can no longer speak."
+     - Then two more unnamed secrets, one short sentence each.
+     - Close on an open loop that keeps people watching: "And the last one, nobody saw coming." That secret
+       belongs to an actor told in the second half of the video.
+     - Each secret's visual shows the actor it is about (`who`), so the faces appear from the first second.
+   - **About 9 actors** (user, 2026-12-29: videos cut to 7–8 min; before that 10–12, since 7 felt like too few
+     characters): the leads and the supporting roles viewers remember. One paragraph per actor, about 100–120
+     words (40–45 s).
+   - **Each actor's story starts in the film's year, not at birth** (user, 2026-12-14: Home Alone (1990) starts
+     everyone in 1990; childhood-to-adult stories were too long). No birthplace, no childhood, no school, no early
+     career before the film. Give their age in the film instead ("Joe Pesci was 47 when he played Harry"). A fact
+     from before the film only when the film itself turns on it, in one clause (a near miss for the role, an Oscar
+     won the same year).
+   - **Open on a teaser, not a date** (user, 2026-12-09: paragraphs that all start the same read like a
+     mass-produced template). The first sentence is the most surprising fact of that actor's story after the film,
+     taken from later in the same paragraph (a prison sentence, an Oscar, a six-day marriage, a 23-hour shoot), then
+     "<Name> played <role>, …" with their age then. Vary the kind of teaser: a number, a contrast, a then/now, a
+     question. Then what the film did for them, the career after it, setbacks, marriages, death or life now. End
+     with a line contrasting the film with the actor's life.
    - Two kinds of film (user, 2026-12-09; channel: Hollywood legends, classic 70s–90s films and TV, "every star
      has a story"). **Classic / legends** (Forbidden Planet, Grease, Home Alone): nostalgic, what happened to them
      after the film, the legends we lost. **Recent films with mid-career or young stars** (The Avengers): still then
      and now, told as the road to the top: the steps, setbacks and breaks that took each actor from unknown to where
      they are today.
    - Partway through, a short paragraph asking viewers to comment and subscribe.
-   - Length: 16–22 min for a full video, about 2,300–3,000 words.
-3. **Visuals.** This is the user's rule: the picture must match the words exactly. A part about the actor young
-   shows them young; old age shows them old; family shows them with the spouse or child; an award shows the
+   - Length: 7–8 min for a full video, about 1,050–1,200 words (user, 2026-12-29; earlier 10–12 min).
+3. **Visuals.** This is the user's rule: the picture must match the words exactly. Photos are from the film's
+   year onwards (no childhood photos: the story starts at the film). A part about the actor in the years after the
+   film shows them then; old age shows them old; family shows them with the spouse or child; an award shows the
    award; a named film shows that film. Write one visual per sentence, or per group of sentences that show the same
    thing. `from` is the first words of the part, copied exactly from the script and in order.
    - The card visual (`card: true`) starts on the teaser sentence, so the name card shows while the teaser plays.
@@ -53,7 +70,7 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
      film for about 30% of the time (never more than 40%), in clips that follow the sentences (2.5–8 s), at most 3 in a row. Other film parts
      become stills of that scene. Photos can only come from photo visuals, so put a film or clip visual among every
      3 or so photo parts. The hook (before the first `card`, at most the first ~30 s) is all film, in clips of any length; the
-     first picture after it is a still or photo. Keep the hook paragraph about 30 s.
+     first picture after it is a still or photo. Keep the hook paragraph 15–20 s.
    - **Check what photos exist first**, for every actor:
      `.venv\Scripts\python.exe -c "import app, cast; print(cast.photo_years('<name>', app.tmdb_key()))"`. It lists the
      years of their Commons photos and TMDB stills (0 = no date) and the undated TMDB portraits. Ask a photo part only
@@ -70,22 +87,36 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
    show or a film with no trailer online, search a scene with the actor ("Honey West 1965 Anne Francis episode
    scene"). Never "opening" or "theme": title sequences are fast cuts under credits, and nothing in them is usable. Give `commons`: the film's trailer on Commons, if
    there is one ("File:… trailer.webm").
-   **Short.** Give `short`: 9–12 of the script's strongest lines, copied word for word (whole sentences, or a
-   clause that stands alone), in story order: the hook first, the turning points, the payoff last. Together they
-   must read as one tiny story and last 40–50 s (≈ 2.9 words a second, so 120–145 words). The Short button in the
-   tab cuts them out of the rendered video into one vertical Short with captions.
-   **Thumbnail (one person).** When the video is about one person (the cast list has one name), give
-   `thumbnail`: `{"then": "<line>", "now": "<line>"}`, two narration lines copied word for word, whose pictures are
-   the THEN and NOW of the thumbnail (e.g. the mugshot and the newest role). The thumbnail shows only that person, and
-   its text is the title split at ":", or `"text"` in `thumbnail` when the thumbnail needs a punchier line
-   (e.g. "Robert Downey Jr.: From Prison to Doctor Doom"). With several
-   actors, leave it out: the thumbnail uses the then & now ending and "FILM (YEAR) / CAST - THEN AND NOW".
+   **Short.** Give `short`: `{"hook": "<one spoken sentence>", "cast": ["<name>", …]}`. The Short button makes a
+   ~35 s vertical "then & now" reveal: the hook spoken in 2–3 s while the thumbnail pans past (so viewers see at once
+   which film it is; no flash, user 2026-12-11), then each actor's film picture with their age and the film's year,
+   a sliced wipe, and today's picture with their age now and this year (or "RIP <year>"). The pictures are the plan's
+   THEN | NOW ending, the ages come from `born` / `died`.
+   - `hook`: ≤ 10 words, spoken in 2–3 s, e.g. "This is the Home Alone cast, 36 years later!" Left out, the app
+     says "This is the <film> cast, <n> years later!".
+   - `cast`: the order of the reveal (names as in `cast`). Open on a famous face, keep the star for last. Left out,
+     the cast list is used with its first name moved to the end.
+   - Optional `ages`: `{"<name>": [<age at the film's release>, <age now or at death>]}` from the exact birthdays,
+     for every actor whose age by years alone (year − born) is one off.
+   - Optional `picture`: a file the hook pans across. Left out, the app uses the video's thumbnail ("…thumbnail…"
+     in the project folder, else "<film> - thumbnail.jpg" beside the packages), else a wide scene of the film.
+   On YouTube, link the long video as the Short's "Related video".
+   **Thumbnails** (user, 2026-12-29: the split style of the big "cast then and now" channels). The Thumbnail
+   button makes 3 split thumbnails, one actor each, without Flow: the actor's best close-up in this film on the
+   left, a shocking later photo on the right (the newest close-up among their photos: grey hair, the years showing;
+   for an actor who died, their last years), a red curved arrow between, the film's year big in yellow at the bottom
+   left and this year, or "R.I.P", at the bottom right. Give `thumbnails`: the 3 actors to make them for, in order
+   of the most shocking change (e.g. `["Julia Roberts", "Ralph Bellamy", "Richard Gere"]`). Left out, the app takes
+   the lead, the first actor who died and the second lead. The user keeps the best one.
 5. **Check.** Load the package before sending it:
    `.venv\Scripts\python.exe -c "import cast; cast.load_package(open(r'<file>', encoding='utf-8').read())"`.
    Fix every error it reports.
 6. **Deliver.** Save the package as `Downloads\shorts\Cast Then and Now\packages\<Film>.json`, with a `youtube`
    block `{"title", "description", "tags"}`, and next to it `<Film> - youtube.md` (title, description, tags to
-   copy). The description ends with "Subscribe to Reel Then & Now and relive the magic, because every star has a
+   copy). The YouTube title is the early-video style that got views (user, 2026-12-17): "<Film> (<year>) Cast:
+   Then and Now | <hook>", the hook a curiosity line such as "What Really Happened to Them 40 Years Later?" or
+   "<n> Years Later". Not "FILM (YEAR) Cast Then and Now (2026)", the format of the videos whose impressions dropped.
+   No `<Film> - thumbnail.md` is needed any more: the Thumbnail button makes them. The description ends with "Subscribe to Reel Then & Now and relive the magic, because every star has a
    story!", a line for the credits from credits.txt, and the channel hashtags: #HollywoodThenAndNow
    #ReelThenAndNow #ClassicMovies #MovieStars #CelebrityThenAndNow. Give the user a timeline. Tell them to open the package in the Cast tab and click
    "2 · Find clips & plan". They should then fill the red pieces with My file, review the rest, and render.
@@ -107,7 +138,8 @@ checked by `load_package` and `_visuals` in `cast.py`; read them if anything bel
              {"from": "He was legally deaf for most", "show": "film", "who": "Leslie Nielsen", "card": true},
              {"from": "Leslie Nielsen died in his", "show": "photo", "who": "Leslie Nielsen", "age": [74, 84],
               "note": "Leslie Nielsen in his last years"}],
- "short": ["He went from a prison cell to the biggest movie franchise on Earth.", "…"],
+ "short": {"hook": "This is the Forbidden Planet cast, 70 years later!",
+           "cast": ["Anne Francis", "Leslie Nielsen"]},
  "thumbnail": {"then": "In 1999, out of money and having lost his house in Malibu", "now": "And then, on July 27, 2024, in Hall H"},
  "script": "…"}
 ```

@@ -1,6 +1,6 @@
 ---
 name: film-package
-description: Write Film packages for the app's Film tab - long 16:9 film analysis videos (themes, characters, symbols, behind the scenes of one film), mostly its scenes. Use this whenever the user gives a film to analyse, or a reference "film analysis / what's in this film" video to write one like, or asks for a Film package to paste into the app.
+description: Write Film packages for the app's Film tab - long 16:9 film recap + analysis videos (story, themes, characters, hidden meanings of one film), mostly its scenes. Use this whenever the user gives a film to analyse, or a reference "film analysis / what's in this film" video to write one like, or asks for a Film package to paste into the app.
 ---
 
 # Writing a Film package
@@ -12,40 +12,34 @@ picks a picture for every sentence and shows the plan for review. It shares the 
 
 ## Steps
 
-1. **Facts.** Check every fact on Wikipedia (the film's page, the novel's, the actors') before writing it: year,
-   setting, plot points, casting stories, awards, box office, quotes. Write nothing you could not check. A detail
-   you only remember from the film (a line of dialogue, a prop) is out unless a source states it.
-   A reference analysis video the user gives (e.g. Phê Phim) counts as a checked source (user, 2026-12-07): read its
-   transcript (YouTube "Show transcript" in the browser) and use its facts and readings. A number in it that clashes
-   with what you know, leave out or say vaguely, and list it as unconfirmed.
+1. **Story first, not sources** (user, 2026-12-16). The channel is now **recap + explanation**: what happens in the
+   film and what it means. In-film details, dialogue and readings need no source; just don't contradict the film.
+   Spend the effort on pulling viewers in, not on verifying. A reference video the user gives (e.g. Dưa Leo, Phê
+   Phim) shows the angle and pacing to follow: read its transcript, take its ideas, write your own words.
 2. **Narration** (`script`), English, paragraphs separated by a blank line, about 1,800–2,700 words (10–15 min, the
    user's length since 2026-12-07). The videos are for the user's channel **Beyond The Frame** (2026-12-09): "Watching
    a movie is one thing. Understanding it is another." Its promise is hidden meanings, complex or misunderstood
-   characters, dark secrets behind the scenes, controversial themes and endings explained, **not recaps**.
-   - Shape, by share of the words: **analysis and character psychology ~55%**, **behind the scenes ~30%**, hook +
-     setup + ending ~15%. The Charlie script went 32% analysis, 45% production history, and still had a recap, a
-     cast roll call and box office. That is what to avoid.
-   - Hook (~20 s): the film's sharpest contradiction, hidden meaning or dark secret. No title-card talk.
-   - Setup: only the plot a viewer needs for the first theme, 2–4 sentences. No scene-by-scene recap. Give more of
-     the plot only when a theme needs it, inside that theme.
-   - Themes, one paragraph each: a symbol, a relationship, what a character wants and fears (why they act as they
-     do, what wound drives them, what they stand for), the twist, the ending explained. Tell each through the scenes
-     that show it, then say what it means. Give one main character a full psychological arc.
-   - Behind the scenes, **woven in**: put each fact beside the theme it explains (the director's own life ↔ the
-     hero's, a cut scene that changes the meaning, a studio fight over the ending). Do not save them all for the end.
-     Keep a fact only if it is surprising, a "secret", or changes how the film reads: dangerous stunts, practical
-     effects, a role someone fought for, a secret recording, an actor's real feelings. Out: lists of writers and
-     directors who were considered, deal dates, premiere venues, and roll calls of who plays whom.
-   - The numbers, in **one short beat (~20–30 s)**, told as a story and not a list (user, 2026-12-09: viewers want
-     them): the budget, the release date, what it earned, and the big nominations or wins. Frame them as a stake or
-     a turn: "$150 million on a dark film for children… it made $475 million, the 8th biggest of 2005", or flop →
-     cult classic. Put the beat where it lands best: after the risk the studio took, or near the end with the
-     reception.
+   characters, controversial themes and endings explained. Retelling the plot is
+   fine (user, 2026-12-11) as long as each stretch digs into something viewers missed or did not understand: a hidden
+   detail, a mystery, the "why" behind a choice. Cut plain retelling and filler praise.
+   - **No production trivia at all** (user, 2026-12-16: "Lt. Dan's legs were erased by VFX" is not needed). Out:
+     VFX tricks, body doubles, casting and voice secrets, real footage reused, making-of, director's life, box
+     office, budget, awards, rankings, real-world spin-offs (restaurants, landmarks). Every line is about the story.
+   - Give the video one **spine** the whole way through, and the same rhythm in every section so it flows (user,
+     2026-12-16: the first Forrest outline felt disjointed). E.g. "every scene has two versions: the first time you
+     watch it you see…, watch it again and you notice…". Each section: recap the scene → explain it → a bridge
+     into the next one. No jumps from a gag to an unrelated thesis: the hook's example must prove the thesis.
+   - Hook (~30 s): a fun or striking moment from the film told in a chatty way, that leads straight into the
+     thesis, then an open loop the ending pays off ("stick around, one tiny line near the end flips the whole film").
+     Plant another open loop every 1–2 minutes.
+   - Tone: playful and chatty, like telling a friend: short sentences, rhetorical questions ("Did he care? Nope."),
+     comic timing on funny scenes; slower and warmer on the sad ones.
+   - Give one main character a full psychological arc.
    - One controversial theme or reading that splits people → the comment ask (a real question, partway) and subscribe.
    - End on the film's last image and one line that turns the theme to the viewer.
    - Description hashtags: #MovieAnalysis #MovieExplained #FilmBreakdown #HiddenMovieDetails #BeyondTheFrame.
    - Voice: `"voice": "Knox"` (warm and low, so the Film channel sounds unlike the Cast videos, which use Riko;
-     user's choice 2026-12-07). `voiceStyle` stays brisk with short pauses, warm and intimate in tone.
+     user's choice 2026-12-07). `voiceStyle`: playful, chatty, warm, quick comic timing, softer and slower on the sad beats.
 3. **Visuals.** The user's rule: the picture matches the words. One visual per sentence or per group of sentences
    about the same moment. `from` is the first words of the part, copied exactly and in order.
    - `{"show": "film", "scene": "<Film> <year> <moment> scene", "note": "…"}`: the scene the words talk about. The
@@ -102,14 +96,23 @@ picks a picture for every sentence and shows the plan for review. It shares the 
 6. **Deliver.** Save as `Downloads\shorts\Film Analysis\packages\<Film>.json`, and next to it
    `<Film> - thumbnail.md` (user, 2026-12-09: they paste it into Gemini/Flow to draw the thumbnail; the channel's
    market is the US). The .md holds, in English: the YouTube title, the video's angle in one or two sentences, the US
-   style rules, then **3 variants** for YouTube's Test & Compare, each a ready-to-paste prompt: 16:9 1280x720
-   photorealistic; **2–4 words** that open a curiosity gap (WONKA'S DARK SECRET, HE WAS INNOCENT, JENNY WASN'T THE
-   VILLAIN), not a summary of the theme; the main character as the film's actor played them, described costume by
-   costume, chest-up on the right 45%, eyes to camera, no sunglasses, **one clear emotion** (sad, haunted, afraid -
-   never a vague smile); a recognisable set from the film; a **clue inset** circle showing the hidden detail with a thick
-   red arrow to the face; the left 45% dark for the text (white line, yellow #FFD400 line, tall heavy condensed
-   sans-serif, thick red brush underline); no logos, watermarks or extra words, bottom-right corner kept clean. Every
-   word and clue must come from the script. Then the key facts from the script the pictures rely on, then the full script. Give the user a YouTube title, an SEO
+   style rules, then **3 variants** for YouTube's Test & Compare, each a ready-to-paste prompt in the **Screen Rant
+   style** (user, 2026-12-30; the old clue-inset circle + red arrow + red brush underline "did not pull clicks"; the
+   Inception prompts S1–S3 in `Inception - thumbnail.md` are the model):
+   - 16:9 1280x720 photorealistic cinematic, "in the style of a big movie-news channel".
+   - **2–3 characters** (always the leads, see the both-leads rule), each as the film's actor played them at the
+     film's age ("as he looked in <year>, mid-thirties"), costume by costume, cut out, big and razor-sharp, chest-up,
+     filling the right ~60%; one looks into the camera, **one clear emotion** each (haunted, afraid, sad, dangerous -
+     never a vague smile), strong rim light, faces brighter than everything else.
+   - Behind them a dramatic, recognisable set from the film (a storm, fire, a collapsing city), darker and slightly
+     blurred.
+   - Lower left: a **2–4 word** curiosity hook (IT WAS NEVER THE TOP, HE WAS INNOCENT), two lines, **heavy italic
+     condensed white sans-serif with a dark drop shadow**, often ending with "?"; under it the film's name small in
+     thin wide-spaced white capitals ("I N C E P T I O N").
+   - Never: inset circles, arrows, underlines, stickers, yellow text boxes, logos, watermarks, the AI "sparkle icon",
+     extra words. Bottom-right corner kept empty (YouTube's duration badge).
+   Every word and clue must come from the script. Tell the user that Gemini adds a sparkle icon near the bottom right
+   (often on a character's clothes): make the picture in Flow or remove it before uploading. Then the key facts from the script the pictures rely on, then the full script. Give the user a YouTube title, an SEO
    description and a facts timeline to review. Tell them to open it in the Film tab, click "2 · Find clips & plan",
    check the yellow pieces (another scene than the one named), fill the red ones with My file, and render.
    The render does these by itself (no need to ask Claude): crops black bars, and the channel logos sitting in them;
